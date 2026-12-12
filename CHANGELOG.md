@@ -4,6 +4,22 @@ Notable changes to the SURF Research Cloud components in this repository.
 Images are pinned by digest, so a "version" is the pinned image plus this history.
 Dates are when the change landed in the repo.
 
+## 2026-12-11 — Isaac: a failure is reported instead of hidden
+
+- **`nvidia-isaac-sim-lab-arena`: new parameter `isaac_keep_workspace_on_failure`** (default `true`).
+  SURF hides the whole output of a component that has a secret parameter (`ngc_api_key`) and shows it
+  only when the component succeeds. A failure was logged as `FAILED! => {"censored": ...}` and SURF
+  deleted the workspace, so the cause could not be found (workspace `df08c5b7`, 11-12-2026, both `sim`
+  and `full-isaac`). The tasks now run in one block; on a failure the rescue prints the failed task,
+  its message and the last lines of its output, plus `ls /data`, `lsblk`, `nvidia-smi -L`, the driver
+  packages and apt locks. The component then ends without an error: the report is in the SURF log,
+  in `/etc/isaac/INSTALL-FAILED` and at SSH login, and the workspace stays for inspection (it reaches
+  "Running" without a working Isaac). A later run that succeeds removes the report. `false` = old behaviour.
+- The result of a `no_log` task (NGC login) is never printed, and the NGC key is masked anywhere in the report.
+- Tested in a container (ansible-core 2.18, no GPU): a real failure at the driver step and a failing
+  `no_log` task both give the report and exit 0; with `false` the component fails; the key does not
+  appear in the report. Not yet run on a workspace.
+
 ## 2026-11-12 — Plan server moves to port 8780
 
 - `planserver_port` defaults to `8780` (was `8770`). On the Isaac workstation the planner's
