@@ -100,6 +100,7 @@ Then `wg-quick up wg0`. To add a peer later, add its key to `wireguard_peers` an
 | `nvidia_driver_pin_glob` | `580.*` | Keeps the driver on this branch (any 580.x) and blocks a jump to a newer branch (590+) |
 | `nvidia_driver_apt_version` | `""` | Optionally pin an **exact** driver version (e.g. NVIDIA's tested `580.95.05`). Empty = latest 580.x |
 | `isaac_stream_over_wireguard` | `true` | When the `wireguard` component ran before this one, advertise the stream on the tunnel IP (no public WebRTC ports). `false` = always use `isaacsim_host`. Without a tunnel the value does not matter. See [Option B](#streaming-and-network-access) |
+| `isaac_keep_workspace_on_failure` | `true` | On a failure, print **which task failed and why** plus a few diagnostics (`/data`, disks, driver, apt locks) in the SURF workspace log, keep the report in `/etc/isaac/INSTALL-FAILED` (also shown at SSH login) and end without an error, so the workspace stays. Needed because SURF hides the whole output of a component with a secret (`ngc_api_key`) and only shows it on success; a failed component is reported as `censored` and the workspace is deleted. The output of the NGC-key tasks stays hidden and the key is masked. `false` = fail the component as before |
 
 **Secret:** the NGC API key is provided as the var `ngc_api_key` from a **SURF collaboration secret (Vault)**.
 

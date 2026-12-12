@@ -83,6 +83,15 @@
     # advertise isaacsim_host, also when the tunnel exists.
     isaac_stream_over_wireguard: true
 
+    # --- Failures --------------------------------------------------------------------
+    # SURF hides the output of a component with a secret parameter and deletes the
+    # workspace when the component fails, so a failure shows up as "censored" only.
+    # true = on a failure, print which task failed and why (visible in the SURF log),
+    # leave the report in /etc/isaac/INSTALL-FAILED and keep the workspace for SSH.
+    # The workspace then reaches "Running" without a working Isaac. false = fail the
+    # component as before (SURF deletes the workspace; the cause stays hidden).
+    isaac_keep_workspace_on_failure: true
+
     # NGC API key via a SURF collaboration secret (Vault) as the var `ngc_api_key`.
 
   handlers:
@@ -90,463 +99,553 @@
       ansible.builtin.systemd: { name: docker, state: restarted }
 
   tasks:
-    # ---------------------------------------------------- 0. NVIDIA driver R580 pin
-    # Runs AFTER the SURF CUDA component. Goal: put the driver on the R580 branch
-    # with the open kernel modules (Blackwell needs them) and hold it, so a
-    # rebuild/`apt upgrade` does not pull it to 590+.
-    - name: Driver metapackage for the chosen kernel-module flavour
-      ansible.builtin.set_fact:
-        nvidia_driver_pkg: "{{ ('nvidia-open-' if nvidia_kernel_modules == 'open' else 'cuda-drivers-') ~ nvidia_driver_branch }}"
-      when: manage_nvidia_driver | bool
+    # Everything runs in one block. When a task fails, the rescue below prints which
+    # task failed and why, plus a few diagnostics, and (isaac_keep_workspace_on_failure)
+    # ends without an error. Reason: SURF hides the whole output of a component that
+    # has a secret parameter (ngc_api_key) and shows it only when the component
+    # succeeds; on a failure the log says nothing more than "censored" and SURF deletes
+    # the workspace. Now the cause is in the SURF log and the workspace stays for SSH.
+    - name: Install Isaac
+      block:
+        # ---------------------------------------------------- 0. NVIDIA driver R580 pin
+        # Runs AFTER the SURF CUDA component. Goal: put the driver on the R580 branch
+        # with the open kernel modules (Blackwell needs them) and hold it, so a
+        # rebuild/`apt upgrade` does not pull it to 590+.
+        - name: Driver metapackage for the chosen kernel-module flavour
+          ansible.builtin.set_fact:
+            nvidia_driver_pkg: "{{ ('nvidia-open-' if nvidia_kernel_modules == 'open' else 'cuda-drivers-') ~ nvidia_driver_branch }}"
+          when: manage_nvidia_driver | bool
 
-    - name: Get current NVIDIA driver version
-      ansible.builtin.command: nvidia-smi --query-gpu=driver_version --format=csv,noheader
-      register: nvidia_current
-      changed_when: false
-      failed_when: false
-      when: manage_nvidia_driver | bool
+        - name: Get current NVIDIA driver version
+          ansible.builtin.command: nvidia-smi --query-gpu=driver_version --format=csv,noheader
+          register: nvidia_current
+          changed_when: false
+          failed_when: false
+          when: manage_nvidia_driver | bool
 
-    # License of the installed kernel module: "Dual MIT/GPL" = open, "NVIDIA" = proprietary.
-    # Works without the module being loaded; empty when no driver is installed.
-    - name: Get the flavour of the installed kernel module
-      ansible.builtin.command: modinfo -F license nvidia
-      register: nvidia_module_license
-      changed_when: false
-      failed_when: false
-      when: manage_nvidia_driver | bool
+        # License of the installed kernel module: "Dual MIT/GPL" = open, "NVIDIA" = proprietary.
+        # Works without the module being loaded; empty when no driver is installed.
+        - name: Get the flavour of the installed kernel module
+          ansible.builtin.command: modinfo -F license nvidia
+          register: nvidia_module_license
+          changed_when: false
+          failed_when: false
+          when: manage_nvidia_driver | bool
 
-    - name: Release existing holds (allow driver change)
-      ansible.builtin.command: >-
-        apt-mark unhold cuda-drivers-{{ nvidia_driver_branch }} cuda-drivers nvidia-driver-{{ nvidia_driver_branch }}
-        nvidia-open-{{ nvidia_driver_branch }} nvidia-open nvidia-driver-{{ nvidia_driver_branch }}-open
-      changed_when: false
-      failed_when: false
-      when: manage_nvidia_driver | bool
+        - name: Release existing holds (allow driver change)
+          ansible.builtin.command: >-
+            apt-mark unhold cuda-drivers-{{ nvidia_driver_branch }} cuda-drivers nvidia-driver-{{ nvidia_driver_branch }}
+            nvidia-open-{{ nvidia_driver_branch }} nvidia-open nvidia-driver-{{ nvidia_driver_branch }}-open
+          changed_when: false
+          failed_when: false
+          when: manage_nvidia_driver | bool
 
-    # Purge when the driver is on another branch (a downgrade requires it) or has the
-    # other kernel-module flavour (an A10 workspace built before the switch to open).
-    - name: Purge the old driver if it is NOT R580 with the chosen module flavour
-      ansible.builtin.shell: |
-        apt-get remove --purge -y '^nvidia-.*' 'cuda-drivers*' 'libnvidia-*'
-        apt-get autoremove -y
-      args: { executable: /bin/bash }
-      when:
-        - manage_nvidia_driver | bool
-        - nvidia_current.stdout is defined
-        - nvidia_current.stdout | length > 0
-        - >-
-          (not nvidia_current.stdout.startswith(nvidia_driver_branch))
-          or ((nvidia_module_license.stdout | default('')) | length > 0
-              and (('MIT' in nvidia_module_license.stdout) != (nvidia_kernel_modules == 'open')))
+        # Purge when the driver is on another branch (a downgrade requires it) or has the
+        # other kernel-module flavour (an A10 workspace built before the switch to open).
+        - name: Purge the old driver if it is NOT R580 with the chosen module flavour
+          ansible.builtin.shell: |
+            apt-get remove --purge -y '^nvidia-.*' 'cuda-drivers*' 'libnvidia-*'
+            apt-get autoremove -y
+          args: { executable: /bin/bash }
+          when:
+            - manage_nvidia_driver | bool
+            - nvidia_current.stdout is defined
+            - nvidia_current.stdout | length > 0
+            - >-
+              (not nvidia_current.stdout.startswith(nvidia_driver_branch))
+              or ((nvidia_module_license.stdout | default('')) | length > 0
+                  and (('MIT' in nvidia_module_license.stdout) != (nvidia_kernel_modules == 'open')))
 
-    - name: Install the R580 driver (metapackage from the NVIDIA CUDA repo)
-      ansible.builtin.apt:
-        name: "{{ nvidia_driver_pkg }}{{ ('=' + nvidia_driver_apt_version) if nvidia_driver_apt_version else '' }}"
-        state: present
-        update_cache: true
-        allow_downgrade: true
-      register: nvidia_install
-      when: manage_nvidia_driver | bool
+        - name: Install the R580 driver (metapackage from the NVIDIA CUDA repo)
+          ansible.builtin.apt:
+            name: "{{ nvidia_driver_pkg }}{{ ('=' + nvidia_driver_apt_version) if nvidia_driver_apt_version else '' }}"
+            state: present
+            update_cache: true
+            allow_downgrade: true
+          register: nvidia_install
+          when: manage_nvidia_driver | bool
 
-    - name: Hold the driver (block automatic upgrades)
-      ansible.builtin.command: "apt-mark hold {{ nvidia_driver_pkg }}"
-      register: nvidia_hold
-      changed_when: "'already set on hold' not in nvidia_hold.stdout and 'already set to hold' not in nvidia_hold.stdout"
-      when: manage_nvidia_driver | bool
+        - name: Hold the driver (block automatic upgrades)
+          ansible.builtin.command: "apt-mark hold {{ nvidia_driver_pkg }}"
+          register: nvidia_hold
+          changed_when: "'already set on hold' not in nvidia_hold.stdout and 'already set to hold' not in nvidia_hold.stdout"
+          when: manage_nvidia_driver | bool
 
-    # From 590 on the Ubuntu packages drop the branch from their name (nvidia-open).
-    # Those are kept off by the 1001 pin on 580.* plus the hold, not by name.
-    - name: Apt preference — prefer R580, hard-block 590
-      ansible.builtin.copy:
-        dest: /etc/apt/preferences.d/nvidia-pin-580
-        mode: "0644"
-        content: |
-          Package: *nvidia*
-          Pin: version {{ nvidia_driver_pin_glob }}
-          Pin-Priority: 1001
+        # From 590 on the Ubuntu packages drop the branch from their name (nvidia-open).
+        # Those are kept off by the 1001 pin on 580.* plus the hold, not by name.
+        - name: Apt preference — prefer R580, hard-block 590
+          ansible.builtin.copy:
+            dest: /etc/apt/preferences.d/nvidia-pin-580
+            mode: "0644"
+            content: |
+              Package: *nvidia*
+              Pin: version {{ nvidia_driver_pin_glob }}
+              Pin-Priority: 1001
 
-          Package: cuda-drivers-590 nvidia-driver-590 nvidia-open-590 nvidia-driver-590-open
-          Pin: version *
-          Pin-Priority: -1
-      when: manage_nvidia_driver | bool
+              Package: cuda-drivers-590 nvidia-driver-590 nvidia-open-590 nvidia-driver-590-open
+              Pin: version *
+              Pin-Priority: -1
+          when: manage_nvidia_driver | bool
 
-    - name: Report that a reboot is needed to load the new driver
-      ansible.builtin.debug:
-        msg: >-
-          NVIDIA driver changed. The running kernel module only becomes R580 after a reboot;
-          isaac.service comes up automatically on the next boot (Restart=on-failure).
-      when:
-        - manage_nvidia_driver | bool
-        - nvidia_install is defined
-        - nvidia_install.changed
+        - name: Report that a reboot is needed to load the new driver
+          ansible.builtin.debug:
+            msg: >-
+              NVIDIA driver changed. The running kernel module only becomes R580 after a reboot;
+              isaac.service comes up automatically on the next boot (Restart=on-failure).
+          when:
+            - manage_nvidia_driver | bool
+            - nvidia_install is defined
+            - nvidia_install.changed
 
-    - name: Login reminder to reboot while the pinned driver is not active
-      ansible.builtin.copy:
-        dest: /etc/update-motd.d/99-isaac-driver
-        mode: "0755"
-        content: |
-          #!/bin/sh
-          # Shown at SSH login only while the pinned R580 driver is not yet loaded.
-          # Disappears automatically once nvidia-smi works (after a reboot).
-          if ! nvidia-smi >/dev/null 2>&1; then
-            echo ""
-            echo "  [Isaac] GPU driver pinned to R580 but not loaded yet."
-            echo "  [Isaac] Reboot once to activate it"
-            echo ""
-          fi
-      when: manage_nvidia_driver | bool
+        - name: Login reminder to reboot while the pinned driver is not active
+          ansible.builtin.copy:
+            dest: /etc/update-motd.d/99-isaac-driver
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              # Shown at SSH login only while the pinned R580 driver is not yet loaded.
+              # Disappears automatically once nvidia-smi works (after a reboot).
+              if ! nvidia-smi >/dev/null 2>&1; then
+                echo ""
+                echo "  [Isaac] GPU driver pinned to R580 but not loaded yet."
+                echo "  [Isaac] Reboot once to activate it"
+                echo ""
+              fi
+          when: manage_nvidia_driver | bool
 
-    # ------------------------------------------------------------------ 1. Docker Engine
-    - name: Keyrings directory
-      ansible.builtin.file: { path: /etc/apt/keyrings, state: directory, mode: "0755" }
+        # ------------------------------------------------------------------ 1. Docker Engine
+        - name: Keyrings directory
+          ansible.builtin.file: { path: /etc/apt/keyrings, state: directory, mode: "0755" }
 
-    - name: Docker GPG key
-      ansible.builtin.get_url:
-        url: https://download.docker.com/linux/ubuntu/gpg
-        dest: /etc/apt/keyrings/docker.asc
-        mode: "0644"
+        - name: Docker GPG key
+          ansible.builtin.get_url:
+            url: https://download.docker.com/linux/ubuntu/gpg
+            dest: /etc/apt/keyrings/docker.asc
+            mode: "0644"
 
-    - name: Docker apt repo (official CE, not Canonical's docker.io)
-      ansible.builtin.apt_repository:
-        repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable"
-        filename: docker
+        - name: Docker apt repo (official CE, not Canonical's docker.io)
+          ansible.builtin.apt_repository:
+            repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable"
+            filename: docker
 
-    - name: Install Docker CE + compose plugin
-      ansible.builtin.apt:
-        name: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin]
-        update_cache: true
+        - name: Install Docker CE + compose plugin
+          ansible.builtin.apt:
+            name: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin]
+            update_cache: true
 
-    - name: Docker enabled + started
-      ansible.builtin.systemd: { name: docker, enabled: true, state: started }
+        - name: Docker enabled + started
+          ansible.builtin.systemd: { name: docker, enabled: true, state: started }
 
-    - name: Add workspace user to the docker group
-      ansible.builtin.user: { name: "{{ workspace_user }}", groups: docker, append: true }
+        - name: Add workspace user to the docker group
+          ansible.builtin.user: { name: "{{ workspace_user }}", groups: docker, append: true }
 
-    # ------------------------------------------------------- 2. NVIDIA Container Toolkit
-    - name: Toolkit GPG key + apt repo
-      ansible.builtin.shell: |
-        curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
-          | gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
-        curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
-          | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
-          > /etc/apt/sources.list.d/nvidia-container-toolkit.list
-      args:
-        executable: /bin/bash
-        creates: /etc/apt/sources.list.d/nvidia-container-toolkit.list
+        # ------------------------------------------------------- 2. NVIDIA Container Toolkit
+        - name: Toolkit GPG key + apt repo
+          ansible.builtin.shell: |
+            curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
+              | gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+            curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+              | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
+              > /etc/apt/sources.list.d/nvidia-container-toolkit.list
+          args:
+            executable: /bin/bash
+            creates: /etc/apt/sources.list.d/nvidia-container-toolkit.list
 
-    - name: Install nvidia-container-toolkit
-      ansible.builtin.apt: { name: nvidia-container-toolkit, update_cache: true }
+        - name: Install nvidia-container-toolkit
+          ansible.builtin.apt: { name: nvidia-container-toolkit, update_cache: true }
 
-    - name: Configure the nvidia-ctk runtime for docker
-      ansible.builtin.command: nvidia-ctk runtime configure --runtime=docker
-      notify: Restart docker
+        - name: Configure the nvidia-ctk runtime for docker
+          ansible.builtin.command: nvidia-ctk runtime configure --runtime=docker
+          notify: Restart docker
 
-    - name: Flush handlers (restart docker before the GPU check)
-      ansible.builtin.meta: flush_handlers
+        - name: Flush handlers (restart docker before the GPU check)
+          ansible.builtin.meta: flush_handlers
 
-    - name: Verify GPU passthrough inside a container
-      ansible.builtin.command: docker run --rm --runtime=nvidia --gpus all ubuntu nvidia-smi
-      register: gpu_check
-      changed_when: false
-      failed_when: false        # may fail right after a driver change without reboot, isaac.service recovers on the next boot
+        - name: Verify GPU passthrough inside a container
+          ansible.builtin.command: docker run --rm --runtime=nvidia --gpus all ubuntu nvidia-smi
+          register: gpu_check
+          changed_when: false
+          failed_when: false        # may fail right after a driver change without reboot, isaac.service recovers on the next boot
 
-    - name: GPU passthrough result
-      ansible.builtin.debug:
-        msg: "{{ 'GPU passthrough OK' if gpu_check.rc == 0 else 'GPU check failed (rc=' ~ gpu_check.rc ~ ') — likely a reboot is needed after the driver change; check after the next boot.' }}"
+        - name: GPU passthrough result
+          ansible.builtin.debug:
+            msg: "{{ 'GPU passthrough OK' if gpu_check.rc == 0 else 'GPU check failed (rc=' ~ gpu_check.rc ~ ') — likely a reboot is needed after the driver change; check after the next boot.' }}"
 
-    # ------------------------------------------------------------------ 3. NGC login (secret)
-    - name: Ensure an NGC API key is provided
-      ansible.builtin.fail:
-        msg: >-
-          No NGC API key found. Create the 'ngc_api_key' collaboration secret
-          (Profile -> your collaboration -> Secrets) with a valid NGC key.
-      when: ngc_api_key is not defined or (ngc_api_key | length == 0)
+        # ------------------------------------------------------------------ 3. NGC login (secret)
+        - name: Ensure an NGC API key is provided
+          ansible.builtin.fail:
+            msg: >-
+              No NGC API key found. Create the 'ngc_api_key' collaboration secret
+              (Profile -> your collaboration -> Secrets) with a valid NGC key.
+          when: ngc_api_key is not defined or (ngc_api_key | length == 0)
 
-    - name: Log in to nvcr.io (key via Vault secret)
-      ansible.builtin.shell: "echo \"$NGC_API_KEY\" | docker login nvcr.io -u '$oauthtoken' --password-stdin"
-      args: { executable: /bin/bash }
-      environment:
-        NGC_API_KEY: "{{ ngc_api_key }}"
-      no_log: true
-      register: ngc_login
-      failed_when: false
+        - name: Log in to nvcr.io (key via Vault secret)
+          ansible.builtin.shell: "echo \"$NGC_API_KEY\" | docker login nvcr.io -u '$oauthtoken' --password-stdin"
+          args: { executable: /bin/bash }
+          environment:
+            NGC_API_KEY: "{{ ngc_api_key }}"
+          no_log: true
+          register: ngc_login
+          failed_when: false
 
-    - name: Fail clearly if the NGC login did not succeed
-      ansible.builtin.fail:
-        msg: >-
-          NGC login to nvcr.io failed (rc={{ ngc_login.rc }}). Check that the
-          'ngc_api_key' collaboration secret holds a valid NGC API key.
-      when: ngc_login.rc | default(1) != 0
+        - name: Fail clearly if the NGC login did not succeed
+          ansible.builtin.fail:
+            msg: >-
+              NGC login to nvcr.io failed (rc={{ ngc_login.rc }}). Check that the
+              'ngc_api_key' collaboration secret holds a valid NGC API key.
+          when: ngc_login.rc | default(1) != 0
 
-    # ------------------------------------------------------------ 4. Select + pull image
-    - name: Component state directory
-      ansible.builtin.file: { path: /etc/isaac, state: directory, mode: "0755" }
+        # ------------------------------------------------------------ 4. Select + pull image
+        - name: Component state directory
+          ansible.builtin.file: { path: /etc/isaac, state: directory, mode: "0755" }
 
-    # A catalog parameter arrives as an extra var that set_fact cannot override, so
-    # the normalised value goes into isaac_variant.
-    - name: Normalise isaac_option (accept full_isaac as full-isaac)
-      ansible.builtin.set_fact:
-        isaac_variant: "{{ isaac_option | trim | lower | replace('_', '-') }}"
+        # A catalog parameter arrives as an extra var that set_fact cannot override, so
+        # the normalised value goes into isaac_variant.
+        - name: Normalise isaac_option (accept full_isaac as full-isaac)
+          ansible.builtin.set_fact:
+            isaac_variant: "{{ isaac_option | trim | lower | replace('_', '-') }}"
 
-    # isaac_data_root may be the volume name or its mount path. The result goes into
-    # isaac_data_dir, because a catalog parameter arrives as an extra var that
-    # set_fact cannot override.
-    - name: Data directory from the volume name or path
-      ansible.builtin.set_fact:
-        isaac_data_dir: >-
-          {%- set r = (isaac_data_root | string | trim | regex_replace('/+$', '')) -%}
-          {{ r if r.startswith('/') else '/data/' ~ r }}
+        # isaac_data_root may be the volume name or its mount path. The result goes into
+        # isaac_data_dir, because a catalog parameter arrives as an extra var that
+        # set_fact cannot override.
+        - name: Data directory from the volume name or path
+          ansible.builtin.set_fact:
+            isaac_data_dir: >-
+              {%- set r = (isaac_data_root | string | trim | regex_replace('/+$', '')) -%}
+              {{ r if r.startswith('/') else '/data/' ~ r }}
 
-    - name: Fail clearly on a placeholder isaac_data_root
-      ansible.builtin.fail:
-        msg: >-
-          isaac_data_root='{{ isaac_data_root }}' is not a volume name or path.
-          Use the name of the storage volume (e.g. isaac-data) or its mount path (/data/isaac-data).
-      when: >-
-        (isaac_data_root | string | trim | length == 0) or ('<' in isaac_data_dir) or ('>' in isaac_data_dir)
-        or (isaac_data_dir in ['/', '/data'])
+        - name: Fail clearly on a placeholder isaac_data_root
+          ansible.builtin.fail:
+            msg: >-
+              isaac_data_root='{{ isaac_data_root }}' is not a volume name or path.
+              Use the name of the storage volume (e.g. isaac-data) or its mount path (/data/isaac-data).
+          when: >-
+            (isaac_data_root | string | trim | length == 0) or ('<' in isaac_data_dir) or ('>' in isaac_data_dir)
+            or (isaac_data_dir in ['/', '/data'])
 
-    - name: Check that the volume is mounted
-      ansible.builtin.command: "mountpoint -q {{ isaac_data_dir }}"
-      register: isaac_data_mounted
-      changed_when: false
-      failed_when: false
+        - name: Check that the volume is mounted
+          ansible.builtin.command: "mountpoint -q {{ isaac_data_dir }}"
+          register: isaac_data_mounted
+          changed_when: false
+          failed_when: false
 
-    - name: Fail clearly when the volume is missing
-      ansible.builtin.fail:
-        msg: >-
-          {{ isaac_data_dir }} does not exist. Attach the storage volume to the workspace
-          and check that isaac_data_root matches its name.
-      when: isaac_data_mounted.rc != 0 and not (isaac_data_dir is directory)
+        - name: Fail clearly when the volume is missing
+          ansible.builtin.fail:
+            msg: >-
+              {{ isaac_data_dir }} does not exist. Attach the storage volume to the workspace
+              and check that isaac_data_root matches its name.
+          when: isaac_data_mounted.rc != 0 and not (isaac_data_dir is directory)
 
-    - name: Warn when the data directory is not a separate volume
-      ansible.builtin.debug:
-        msg: >-
-          WARNING: {{ isaac_data_dir }} is not a mount point, so the data land on the boot
-          disk and are lost with the workspace. Attach the storage volume.
-      when: isaac_data_mounted.rc != 0 and (isaac_data_dir is directory)
+        - name: Warn when the data directory is not a separate volume
+          ansible.builtin.debug:
+            msg: >-
+              WARNING: {{ isaac_data_dir }} is not a mount point, so the data land on the boot
+              disk and are lost with the workspace. Attach the storage volume.
+          when: isaac_data_mounted.rc != 0 and (isaac_data_dir is directory)
 
-    - name: Fail clearly on an unknown isaac_variant
-      ansible.builtin.fail:
-        msg: "isaac_option='{{ isaac_variant }}' is invalid. Use one of: full-isaac, lab, sim, arena."
-      when: isaac_variant not in ['full-isaac', 'lab', 'sim', 'arena']
+        - name: Fail clearly on an unknown isaac_variant
+          ansible.builtin.fail:
+            msg: "isaac_option='{{ isaac_variant }}' is invalid. Use one of: full-isaac, lab, sim, arena."
+          when: isaac_variant not in ['full-isaac', 'lab', 'sim', 'arena']
 
-    - name: Arena (standalone) not supported yet (no pre-built image)
-      ansible.builtin.fail:
-        msg: >-
-          isaac_option=arena has no pre-built image yet. Arena IS included in the
-          'full-isaac' option (built from source) -> use that, or 'sim' / 'lab'.
-      when: isaac_variant == 'arena'
+        - name: Arena (standalone) not supported yet (no pre-built image)
+          ansible.builtin.fail:
+            msg: >-
+              isaac_option=arena has no pre-built image yet. Arena IS included in the
+              'full-isaac' option (built from source) -> use that, or 'sim' / 'lab'.
+          when: isaac_variant == 'arena'
 
-    # full-isaac with no registry image_full -> build the Arena image from source here
-    # (it pulls in Isaac Lab + the full Isaac Sim). ~15 min; uses the NGC login above.
-    - name: Install git for the full-isaac source build
-      ansible.builtin.apt:
-        name: [git, git-lfs]
-        update_cache: true
-      when:
-        - isaac_variant == 'full-isaac'
-        - image_full | length == 0
+        # full-isaac with no registry image_full -> build the Arena image from source here
+        # (it pulls in Isaac Lab + the full Isaac Sim). ~15 min; uses the NGC login above.
+        - name: Install git for the full-isaac source build
+          ansible.builtin.apt:
+            name: [git, git-lfs]
+            update_cache: true
+          when:
+            - isaac_variant == 'full-isaac'
+            - image_full | length == 0
 
-    - name: Build the full-isaac image from source (Arena -> Lab + full Sim)
-      ansible.builtin.shell: |
-        set -e
-        # Arena submodules use SSH URLs; rewrite to HTTPS (no SSH key needed).
-        git config --global url."https://github.com/".insteadOf "git@github.com:"
-        if [ ! -d "{{ arena_src_dir }}/.git" ]; then
-          git clone "{{ arena_repo }}" "{{ arena_src_dir }}"
-        fi
-        cd "{{ arena_src_dir }}"
-        git fetch --all --tags --prune
-        git checkout "{{ arena_ref }}"
-        git submodule update --init --recursive
-        docker build --pull --build-arg WORKDIR=/workspaces/isaaclab_arena \
-          -t isaaclab_arena:latest -f docker/Dockerfile.isaaclab_arena .
-      args:
-        executable: /bin/bash
-      when:
-        - isaac_variant == 'full-isaac'
-        - image_full | length == 0
+        - name: Build the full-isaac image from source (Arena -> Lab + full Sim)
+          ansible.builtin.shell: |
+            set -e
+            # Arena submodules use SSH URLs; rewrite to HTTPS (no SSH key needed).
+            git config --global url."https://github.com/".insteadOf "git@github.com:"
+            if [ ! -d "{{ arena_src_dir }}/.git" ]; then
+              git clone "{{ arena_repo }}" "{{ arena_src_dir }}"
+            fi
+            cd "{{ arena_src_dir }}"
+            git fetch --all --tags --prune
+            git checkout "{{ arena_ref }}"
+            git submodule update --init --recursive
+            docker build --pull --build-arg WORKDIR=/workspaces/isaaclab_arena \
+              -t isaaclab_arena:latest -f docker/Dockerfile.isaaclab_arena .
+          args:
+            executable: /bin/bash
+          when:
+            - isaac_variant == 'full-isaac'
+            - image_full | length == 0
 
-    # "latest" -> the newest version tag on NGC (files/ngc_latest_tag.py), a version ->
-    # that tag. An explicit image_sim / image_lab skips this; "latest" there counts as
-    # empty. The result goes into new facts (sim_image_ref / lab_image_ref) because
-    # SURF passes catalog parameters as extra vars, which set_fact cannot override.
-    - name: Explicit image references ("" or "latest" = use the version)
-      ansible.builtin.set_fact:
-        sim_image_ref: "{{ '' if (image_sim | default('') | trim) in ['', 'latest'] else image_sim | trim }}"
-        lab_image_ref: "{{ '' if (image_lab | default('') | trim) in ['', 'latest'] else image_lab | trim }}"
+        # "latest" -> the newest version tag on NGC (files/ngc_latest_tag.py), a version ->
+        # that tag. An explicit image_sim / image_lab skips this; "latest" there counts as
+        # empty. The result goes into new facts (sim_image_ref / lab_image_ref) because
+        # SURF passes catalog parameters as extra vars, which set_fact cannot override.
+        - name: Explicit image references ("" or "latest" = use the version)
+          ansible.builtin.set_fact:
+            sim_image_ref: "{{ '' if (image_sim | default('') | trim) in ['', 'latest'] else image_sim | trim }}"
+            lab_image_ref: "{{ '' if (image_lab | default('') | trim) in ['', 'latest'] else image_lab | trim }}"
 
-    - name: Find the newest {{ isaac_variant }} version on NGC
-      ansible.builtin.script: >-
-        files/ngc_latest_tag.py nvidia/{{ 'isaac-sim' if isaac_variant == 'sim' else 'isaac-lab' }}
-        {{ '--prerelease' if (isaac_sim_prerelease if isaac_variant == 'sim' else isaac_lab_prerelease) | bool else '' }}
-      args: { executable: python3 }
-      environment:
-        NGC_API_KEY: "{{ ngc_api_key }}"
-      register: ngc_latest
-      changed_when: false
-      when:
-        - isaac_variant in ['sim', 'lab']
-        - (sim_image_ref if isaac_variant == 'sim' else lab_image_ref) | length == 0
-        - (isaac_sim_version if isaac_variant == 'sim' else isaac_lab_version) | trim in ['', 'latest']
+        - name: Find the newest {{ isaac_variant }} version on NGC
+          ansible.builtin.script: >-
+            files/ngc_latest_tag.py nvidia/{{ 'isaac-sim' if isaac_variant == 'sim' else 'isaac-lab' }}
+            {{ '--prerelease' if (isaac_sim_prerelease if isaac_variant == 'sim' else isaac_lab_prerelease) | bool else '' }}
+          args: { executable: python3 }
+          environment:
+            NGC_API_KEY: "{{ ngc_api_key }}"
+          register: ngc_latest
+          changed_when: false
+          when:
+            - isaac_variant in ['sim', 'lab']
+            - (sim_image_ref if isaac_variant == 'sim' else lab_image_ref) | length == 0
+            - (isaac_sim_version if isaac_variant == 'sim' else isaac_lab_version) | trim in ['', 'latest']
 
-    - name: Image reference from the version
-      ansible.builtin.set_fact:
-        sim_image_ref: "{{ sim_image_ref if sim_image_ref | length > 0 else 'nvcr.io/nvidia/isaac-sim:' ~ (ngc_latest.stdout | trim if isaac_sim_version | trim in ['', 'latest'] else isaac_sim_version | trim) }}"
-      when: isaac_variant == 'sim'
+        - name: Image reference from the version
+          ansible.builtin.set_fact:
+            sim_image_ref: "{{ sim_image_ref if sim_image_ref | length > 0 else 'nvcr.io/nvidia/isaac-sim:' ~ (ngc_latest.stdout | trim if isaac_sim_version | trim in ['', 'latest'] else isaac_sim_version | trim) }}"
+          when: isaac_variant == 'sim'
 
-    - name: Image reference from the version (lab)
-      ansible.builtin.set_fact:
-        lab_image_ref: "{{ lab_image_ref if lab_image_ref | length > 0 else 'nvcr.io/nvidia/isaac-lab:' ~ (ngc_latest.stdout | trim if isaac_lab_version | trim in ['', 'latest'] else isaac_lab_version | trim) }}"
-      when: isaac_variant == 'lab'
+        - name: Image reference from the version (lab)
+          ansible.builtin.set_fact:
+            lab_image_ref: "{{ lab_image_ref if lab_image_ref | length > 0 else 'nvcr.io/nvidia/isaac-lab:' ~ (ngc_latest.stdout | trim if isaac_lab_version | trim in ['', 'latest'] else isaac_lab_version | trim) }}"
+          when: isaac_variant == 'lab'
 
-    - name: Select image
-      ansible.builtin.set_fact:
-        # full-isaac: a registry image_full if given, otherwise the locally built tag.
-        isaac_image: "{{ sim_image_ref if isaac_variant == 'sim' else (lab_image_ref if isaac_variant == 'lab' else (image_full if image_full | length > 0 else 'isaaclab_arena:latest')) }}"
+        - name: Select image
+          ansible.builtin.set_fact:
+            # full-isaac: a registry image_full if given, otherwise the locally built tag.
+            isaac_image: "{{ sim_image_ref if isaac_variant == 'sim' else (lab_image_ref if isaac_variant == 'lab' else (image_full if image_full | length > 0 else 'isaaclab_arena:latest')) }}"
 
-    - name: Set container UID and persistent directories per option
-      ansible.builtin.set_fact:
-        # The images run as root by default. We override to a non-root uid (sim 1234,
-        # lab / full-isaac 1000) because SURF's persistent volume squashes root -> root
-        # cannot write to /data. This uid owns the persistent dirs (chown below) and is
-        # passed to `docker run -u` in the unit, so the three never drift.
-        # NB full-isaac is source-built: verify its uid + in-container paths against the
-        # built image (probe with `docker inspect` / `ls`, like the lab option).
-        isaac_uid: "{{ '1234' if isaac_variant == 'sim' else '1000' }}"
-        isaac_dirs: "{{ sim_dirs if isaac_variant == 'sim' else (full_dirs if isaac_variant == 'full-isaac' else lab_dirs) }}"
-      vars:
-        sim_dirs:
-          - "{{ isaac_data_dir }}/isaac-sim/cache/main"
-          - "{{ isaac_data_dir }}/isaac-sim/cache/computecache"
-          - "{{ isaac_data_dir }}/isaac-sim/config"
-          - "{{ isaac_data_dir }}/isaac-sim/data"
-          - "{{ isaac_data_dir }}/isaac-sim/logs"
-        # lab: persistent = training output (logs) + user data_storage (NVIDIA's
-        # isaac-lab-data volume). The Omniverse/Kit caches are regenerable -> scratch,
-        # (re)created by the systemd unit at each start (scratch is wiped on reboot).
-        lab_dirs:
-          - "{{ isaac_data_dir }}/isaac-lab/logs"          # training outputs / checkpoints
-          - "{{ isaac_data_dir }}/isaac-lab/data_storage"  # user data to preserve between runs
-        # full-isaac (Arena source build): persistent logs + data_storage. The /data
-        # paths are ours; the in-container targets are set in the unit (verify after build).
-        full_dirs:
-          - "{{ isaac_data_dir }}/full-isaac/logs"
-          - "{{ isaac_data_dir }}/full-isaac/data_storage"
+        - name: Set container UID and persistent directories per option
+          ansible.builtin.set_fact:
+            # The images run as root by default. We override to a non-root uid (sim 1234,
+            # lab / full-isaac 1000) because SURF's persistent volume squashes root -> root
+            # cannot write to /data. This uid owns the persistent dirs (chown below) and is
+            # passed to `docker run -u` in the unit, so the three never drift.
+            # NB full-isaac is source-built: verify its uid + in-container paths against the
+            # built image (probe with `docker inspect` / `ls`, like the lab option).
+            isaac_uid: "{{ '1234' if isaac_variant == 'sim' else '1000' }}"
+            isaac_dirs: "{{ sim_dirs if isaac_variant == 'sim' else (full_dirs if isaac_variant == 'full-isaac' else lab_dirs) }}"
+          vars:
+            sim_dirs:
+              - "{{ isaac_data_dir }}/isaac-sim/cache/main"
+              - "{{ isaac_data_dir }}/isaac-sim/cache/computecache"
+              - "{{ isaac_data_dir }}/isaac-sim/config"
+              - "{{ isaac_data_dir }}/isaac-sim/data"
+              - "{{ isaac_data_dir }}/isaac-sim/logs"
+            # lab: persistent = training output (logs) + user data_storage (NVIDIA's
+            # isaac-lab-data volume). The Omniverse/Kit caches are regenerable -> scratch,
+            # (re)created by the systemd unit at each start (scratch is wiped on reboot).
+            lab_dirs:
+              - "{{ isaac_data_dir }}/isaac-lab/logs"          # training outputs / checkpoints
+              - "{{ isaac_data_dir }}/isaac-lab/data_storage"  # user data to preserve between runs
+            # full-isaac (Arena source build): persistent logs + data_storage. The /data
+            # paths are ours; the in-container targets are set in the unit (verify after build).
+            full_dirs:
+              - "{{ isaac_data_dir }}/full-isaac/logs"
+              - "{{ isaac_data_dir }}/full-isaac/data_storage"
 
-    - name: Create persistent cache/data directories
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: directory
-        owner: "{{ isaac_uid }}"
-        group: "{{ isaac_uid }}"
-        recurse: true
-      loop: "{{ isaac_dirs }}"
+        - name: Create persistent cache/data directories
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            owner: "{{ isaac_uid }}"
+            group: "{{ isaac_uid }}"
+            recurse: true
+          loop: "{{ isaac_dirs }}"
 
-    - name: Pull the image (skipped when full-isaac builds locally)
-      ansible.builtin.command: "docker pull {{ isaac_image }}"
-      when: not (isaac_variant == 'full-isaac' and image_full | length == 0)
+        - name: Pull the image (skipped when full-isaac builds locally)
+          ansible.builtin.command: "docker pull {{ isaac_image }}"
+          when: not (isaac_variant == 'full-isaac' and image_full | length == 0)
 
-    # The sim unit starts ./runheadless.sh. Images before Isaac Sim 4.0 (2022.x) do not
-    # have it, and the service would restart forever without a clear message.
-    - name: Check that the sim image has runheadless.sh
-      ansible.builtin.command: >-
-        docker run --rm --entrypoint test {{ isaac_image }} -x /isaac-sim/runheadless.sh
-      register: runheadless_check
-      changed_when: false
-      failed_when: false
-      when: isaac_variant == 'sim'
+        # The sim unit starts ./runheadless.sh. Images before Isaac Sim 4.0 (2022.x) do not
+        # have it, and the service would restart forever without a clear message.
+        - name: Check that the sim image has runheadless.sh
+          ansible.builtin.command: >-
+            docker run --rm --entrypoint test {{ isaac_image }} -x /isaac-sim/runheadless.sh
+          register: runheadless_check
+          changed_when: false
+          failed_when: false
+          when: isaac_variant == 'sim'
 
-    - name: Stop when the sim image cannot stream
-      ansible.builtin.fail:
-        msg: >-
-          {{ isaac_image }} has no /isaac-sim/runheadless.sh, so the WebRTC stream cannot
-          start. Use Isaac Sim 4.0 or newer: leave image_sim empty (or "latest") and
-          isaac_sim_version on "latest", or set a version such as "6.2.0.1".
-      when:
-        - isaac_variant == 'sim'
-        - runheadless_check.rc | default(0) != 0
+        - name: Stop when the sim image cannot stream
+          ansible.builtin.fail:
+            msg: >-
+              {{ isaac_image }} has no /isaac-sim/runheadless.sh, so the WebRTC stream cannot
+              start. Use Isaac Sim 4.0 or newer: leave image_sim empty (or "latest") and
+              isaac_sim_version on "latest", or set a version such as "6.2.0.1".
+          when:
+            - isaac_variant == 'sim'
+            - runheadless_check.rc | default(0) != 0
 
-    # Record which digest the tag resolved to, so a tag-pinned default can be turned
-    # into a digest pin (paste it into image_sim / image_lab) and so a rebuild can be
-    # compared against the previous deploy.
-    - name: Resolve the pulled image to its registry digest
-      ansible.builtin.command: "docker image inspect --format '{{ '{{' }} join .RepoDigests \",\" {{ '}}' }}' {{ isaac_image }}"
-      register: isaac_image_digest
-      changed_when: false
-      failed_when: false
-      when: not (isaac_variant == 'full-isaac' and image_full | length == 0)
+        # Record which digest the tag resolved to, so a tag-pinned default can be turned
+        # into a digest pin (paste it into image_sim / image_lab) and so a rebuild can be
+        # compared against the previous deploy.
+        - name: Resolve the pulled image to its registry digest
+          ansible.builtin.command: "docker image inspect --format '{{ '{{' }} join .RepoDigests \",\" {{ '}}' }}' {{ isaac_image }}"
+          register: isaac_image_digest
+          changed_when: false
+          failed_when: false
+          when: not (isaac_variant == 'full-isaac' and image_full | length == 0)
 
-    - name: Write the resolved digest to /etc/isaac/image-digest
-      ansible.builtin.copy:
-        dest: /etc/isaac/image-digest
-        mode: "0644"
-        content: |
-          # {{ isaac_variant }} image pulled by the SURF component on {{ ansible_date_time.date }}
-          tag={{ isaac_image }}
-          digest={{ isaac_image_digest.stdout | default('') }}
-      when:
-        - isaac_image_digest is defined
-        - isaac_image_digest.rc | default(1) == 0
+        - name: Write the resolved digest to /etc/isaac/image-digest
+          ansible.builtin.copy:
+            dest: /etc/isaac/image-digest
+            mode: "0644"
+            content: |
+              # {{ isaac_variant }} image pulled by the SURF component on {{ ansible_date_time.date }}
+              tag={{ isaac_image }}
+              digest={{ isaac_image_digest.stdout | default('') }}
+          when:
+            - isaac_image_digest is defined
+            - isaac_image_digest.rc | default(1) == 0
 
-    - name: Report the resolved digest
-      ansible.builtin.debug:
-        msg: "{{ isaac_image }} -> {{ isaac_image_digest.stdout | default('(digest not resolved)') }}"
-      when: isaac_image_digest is defined
+        - name: Report the resolved digest
+          ansible.builtin.debug:
+            msg: "{{ isaac_image }} -> {{ isaac_image_digest.stdout | default('(digest not resolved)') }}"
+          when: isaac_image_digest is defined
 
-    # ------------------------------------------------------------ 5. Stream address
-    # WireGuard is installed by its own component. If its tunnel is up, the viewer
-    # connects over it and no WebRTC port has to be opened publicly.
-    - name: Tunnel IP of the wireguard component (empty when it did not run)
-      ansible.builtin.set_fact:
-        wg_tunnel_ip: "{{ (ansible_facts['wg0'] | default({})).get('ipv4', {}).get('address', '') }}"
+        # ------------------------------------------------------------ 5. Stream address
+        # WireGuard is installed by its own component. If its tunnel is up, the viewer
+        # connects over it and no WebRTC port has to be opened publicly.
+        - name: Tunnel IP of the wireguard component (empty when it did not run)
+          ansible.builtin.set_fact:
+            wg_tunnel_ip: "{{ (ansible_facts['wg0'] | default({})).get('ipv4', {}).get('address', '') }}"
 
-    # Until 2026-11-12 this component installed WireGuard itself (wireguard_enabled).
-    # A catalog item from before that still passes the parameter: stop with what to
-    # change instead of silently coming up without a tunnel.
-    - name: Stop when the catalog item still expects this component to install WireGuard
-      ansible.builtin.fail:
-        msg: >-
-          wireguard_enabled is set, but WireGuard is now its own component. Add
-          wireguard/install-wireguard.yml to the catalog item BEFORE this component, move
-          the wireguard_* parameters to it and remove wireguard_enabled here. To stream on
-          public ports instead, set wireguard_enabled=false (or remove it).
-      when:
-        - wireguard_enabled is defined
-        - wireguard_enabled | bool
-        - wg_tunnel_ip | length == 0
+        # Until 2026-11-12 this component installed WireGuard itself (wireguard_enabled).
+        # A catalog item from before that still passes the parameter: stop with what to
+        # change instead of silently coming up without a tunnel.
+        - name: Stop when the catalog item still expects this component to install WireGuard
+          ansible.builtin.fail:
+            msg: >-
+              wireguard_enabled is set, but WireGuard is now its own component. Add
+              wireguard/install-wireguard.yml to the catalog item BEFORE this component, move
+              the wireguard_* parameters to it and remove wireguard_enabled here. To stream on
+              public ports instead, set wireguard_enabled=false (or remove it).
+          when:
+            - wireguard_enabled is defined
+            - wireguard_enabled | bool
+            - wg_tunnel_ip | length == 0
 
-    - name: Remove the client example and login hint this component wrote before the split
-      ansible.builtin.file: { path: "{{ item }}", state: absent }
-      loop:
-        - /etc/isaac/wireguard-client-example.conf
-        - /etc/update-motd.d/98-isaac-wireguard
+        - name: Remove the client example and login hint this component wrote before the split
+          ansible.builtin.file: { path: "{{ item }}", state: absent }
+          loop:
+            - /etc/isaac/wireguard-client-example.conf
+            - /etc/update-motd.d/98-isaac-wireguard
 
-    # isaacsim_host is a catalog parameter (an extra var), so set_fact cannot
-    # override it: the advertised address goes into stream_host.
-    - name: Address the streaming client connects to
-      ansible.builtin.set_fact:
-        stream_host: >-
-          {{ wg_tunnel_ip if (isaac_stream_over_wireguard | bool) and (wg_tunnel_ip | length > 0)
-             else isaacsim_host }}
+        # isaacsim_host is a catalog parameter (an extra var), so set_fact cannot
+        # override it: the advertised address goes into stream_host.
+        - name: Address the streaming client connects to
+          ansible.builtin.set_fact:
+            stream_host: >-
+              {{ wg_tunnel_ip if (isaac_stream_over_wireguard | bool) and (wg_tunnel_ip | length > 0)
+                 else isaacsim_host }}
 
-    - name: Report the stream address
-      ansible.builtin.debug:
-        msg: >-
-          Streaming client connects to {{ stream_host }}
-          ({{ 'the WireGuard tunnel' if stream_host != isaacsim_host else 'isaacsim_host; no tunnel in use' }}).
+        - name: Report the stream address
+          ansible.builtin.debug:
+            msg: >-
+              Streaming client connects to {{ stream_host }}
+              ({{ 'the WireGuard tunnel' if stream_host != isaacsim_host else 'isaacsim_host; no tunnel in use' }}).
 
-    # ------------------------------------------------------------------ 6. systemd unit
-    - name: Install the Isaac systemd unit
-      ansible.builtin.template:
-        src: templates/isaac-container.service.j2
-        dest: /etc/systemd/system/isaac.service
-        mode: "0644"
+        # ------------------------------------------------------------------ 6. systemd unit
+        - name: Install the Isaac systemd unit
+          ansible.builtin.template:
+            src: templates/isaac-container.service.j2
+            dest: /etc/systemd/system/isaac.service
+            mode: "0644"
 
-    - name: Enable + start isaac.service (isaac_autostart), otherwise install it stopped
-      ansible.builtin.systemd:
-        name: isaac.service
-        enabled: "{{ isaac_autostart | bool }}"
-        state: "{{ 'started' if isaac_autostart | bool else 'stopped' }}"
-        daemon_reload: true
+        - name: Enable + start isaac.service (isaac_autostart), otherwise install it stopped
+          ansible.builtin.systemd:
+            name: isaac.service
+            enabled: "{{ isaac_autostart | bool }}"
+            state: "{{ 'started' if isaac_autostart | bool else 'stopped' }}"
+            daemon_reload: true
+
+      rescue:
+        - name: Component state directory (for the failure report)
+          ansible.builtin.file: { path: /etc/isaac, state: directory, mode: "0755" }
+          failed_when: false
+
+        - name: Diagnostics for the failure report
+          ansible.builtin.shell: |
+            echo "--- /data (volumes SURF mounted)"; ls -la /data 2>&1
+            echo "--- block devices"; lsblk -o NAME,SIZE,TYPE,MOUNTPOINT 2>&1
+            echo "--- nvidia-smi"; nvidia-smi -L 2>&1 | head -5
+            echo "--- driver packages"; dpkg -l 'nvidia-open*' 'nvidia-driver*' 'cuda-drivers*' 2>/dev/null | awk '/^[hi]i/{print $1, $2, $3}'
+            echo "--- apt/dpkg locks"; (fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock 2>&1 || true)
+          args: { executable: /bin/bash }
+          register: isaac_diag
+          changed_when: false
+          failed_when: false
+
+        # Never print the result of a no_log task: it can hold the NGC key. In a rescue
+        # ansible_failed_result is NOT censored, so check the failed task's no_log, and
+        # mask the key anywhere in the report as a second guard.
+        - name: Failure report (raw)
+          ansible.builtin.set_fact:
+            isaac_failure_raw: |-
+              ISAAC COMPONENT FAILED
+              task: {{ ansible_failed_task.name | default('?') }}
+              {% if (ansible_failed_task.no_log | default(false) | bool) or ansible_failed_result.censored is defined -%}
+              result: hidden by no_log (this task handles the NGC key)
+              {% else -%}
+              msg: {{ ansible_failed_result.msg | default('') | string | truncate(1500) }}
+              rc: {{ ansible_failed_result.rc | default('') }}
+              stderr (last lines):
+              {{ (ansible_failed_result.stderr_lines | default([]))[-25:] | join('\n') }}
+              stdout (last lines):
+              {{ (ansible_failed_result.stdout_lines | default([]))[-15:] | join('\n') }}
+              {% endif -%}
+              diagnostics:
+              {{ isaac_diag.stdout | default('') }}
+
+        - name: Failure report (NGC key masked)
+          ansible.builtin.set_fact:
+            isaac_failure_report: >-
+              {{ isaac_failure_raw | replace(ngc_api_key | string, '***')
+                 if (ngc_api_key is defined and (ngc_api_key | string | length) > 0)
+                 else isaac_failure_raw }}
+
+        - name: Show the failure report (appears in the SURF workspace log)
+          ansible.builtin.debug:
+            msg: "{{ isaac_failure_report.split('\n') }}"
+
+        - name: Keep the failure report on the workspace
+          ansible.builtin.copy:
+            dest: /etc/isaac/INSTALL-FAILED
+            mode: "0644"
+            content: "{{ isaac_failure_report }}\n"
+          failed_when: false
+
+        - name: Show the failure at SSH login
+          ansible.builtin.copy:
+            dest: /etc/update-motd.d/97-isaac-failed
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              if [ -f /etc/isaac/INSTALL-FAILED ]; then
+                echo ""
+                echo "  [Isaac] The Isaac component FAILED while creating this workspace."
+                echo "  [Isaac] Why: cat /etc/isaac/INSTALL-FAILED"
+                echo ""
+              fi
+          failed_when: false
+
+        - name: Fail the component (isaac_keep_workspace_on_failure=false)
+          ansible.builtin.fail:
+            msg: "{{ isaac_failure_report }}"
+          when: not (isaac_keep_workspace_on_failure | bool)
+
+      always:
+        # A rerun that succeeds removes the report of an earlier failure.
+        - name: Remove an old failure report after a successful run
+          ansible.builtin.file: { path: "{{ item }}", state: absent }
+          loop: [/etc/isaac/INSTALL-FAILED, /etc/update-motd.d/97-isaac-failed]
+          when: ansible_failed_task is not defined
