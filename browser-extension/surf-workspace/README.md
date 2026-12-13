@@ -24,8 +24,8 @@ your SURF Research Cloud workspace and lets you start and stop it.
 ## Install in Helium
 
 1. Download **[surf-workspace.zip](https://github.com/MarkHeeling/surf-isaac-components/releases/latest/download/surf-workspace.zip)**
-   and unzip it (double-click in Finder); you get a folder `surf-workspace`. Put it somewhere it
-   can stay, e.g. `~/Applications/surf-workspace`: Helium loads it from there.
+   and unzip it (double-click it in your file manager); you get a folder `surf-workspace`. Put it
+   somewhere it can stay, e.g. a folder `surf-workspace` in your home folder: Helium loads it from there.
 2. Open the extensions page (menu → Extensions → Manage extensions), switch on
    **Developer mode**, click **Load unpacked** and pick that folder.
 3. The settings page opens: paste your API token and click **Opslaan**. Pin the extension
@@ -68,7 +68,7 @@ Field names were checked against the live API on 2026-10-07.
 | Naamfilter | empty | only show workspaces whose name contains this text |
 | Hoofdserver | empty | the workspace the badge follows (part of its name); empty is the first |
 | Waarschuwing als starten langer duurt dan (min) | `4` | `0` turns it off |
-| Systeemmeldingen tonen | on | macOS notifications through the browser |
+| Systeemmeldingen tonen | on | system notifications through the browser |
 | Catalog item / CO / Producten | Mark's Isaac catalog item | where the availability is read |
 
 ## Develop
