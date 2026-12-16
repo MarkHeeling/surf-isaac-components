@@ -69,7 +69,7 @@ Field names were checked against the live API on 2026-10-07.
 | Hoofdserver | empty | the workspace the badge follows (part of its name); empty is the first |
 | Waarschuwing als starten langer duurt dan (min) | `4` | `0` turns it off |
 | Systeemmeldingen tonen | on | system notifications through the browser |
-| Catalog item / CO / Producten | Mark's Isaac catalog item | where the availability is read |
+| Catalog item / CO / Producten | the Isaac catalog item | where the availability is read |
 
 ## Develop
 

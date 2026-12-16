@@ -10,7 +10,6 @@ SURF Research Cloud **components** (Ansible playbooks) for Isaac Sim / Lab / Are
 | `nvidia-isaac-sim-lab-arena` | `nvidia-isaac-sim-lab-arena/install-isaac.yml` | Headless GPU workstation running Isaac Sim / Lab / Arena as a container, pinned by digest |
 | `universal-robots-ursim` | `universal-robots-ursim/install-ursim.yml` | **Optional.** Universal Robots URSim (e-Series simulator) as a container, to test ur_rtde / the ROS driver / cuRobo before the real arm |
 | `paradaim-planserver` | `paradaim-planserver/install-planserver.yml` | **Optional.** Plan server of the Paradaim planner: answers a laptop next to the robot with a joint trajectory (stored expert trajectories and the model on the CPU; cuRobo on a GPU is planned) |
-| `nvidia-omni-asset-cache` | `nvidia-omni-asset-cache/install-asset-cache.yml` | **Not built yet** local cache of the Omniverse/Isaac assets on persistent storage |
 
 ### Catalog items
 
@@ -100,11 +99,9 @@ Then `wg-quick up wg0`. To add a peer later, add its key to `wireguard_peers` an
 | `nvidia_driver_pin_glob` | `580.*` | Keeps the driver on this branch (any 580.x) and blocks a jump to a newer branch (590+) |
 | `nvidia_driver_apt_version` | `""` | Optionally pin an **exact** driver version (e.g. NVIDIA's tested `580.95.05`). Empty = latest 580.x |
 | `isaac_stream_over_wireguard` | `true` | When the `wireguard` component ran before this one, advertise the stream on the tunnel IP (no public WebRTC ports). `false` = always use `isaacsim_host`. Without a tunnel the value does not matter. See [Option B](#streaming-and-network-access) |
-| `isaac_keep_workspace_on_failure` | `true` | On a failure, print **which task failed and why** plus a few diagnostics (`/data`, disks, driver, apt locks) in the SURF workspace log, keep the report in `/etc/isaac/INSTALL-FAILED` (also shown at SSH login) and end without an error, so the workspace stays. Needed because SURF hides the whole output of a component with a secret (`ngc_api_key`) and only shows it on success; a failed component is reported as `censored` and the workspace is deleted. The output of the NGC-key tasks stays hidden and the key is masked. `false` = fail the component as before |
+| `isaac_keep_workspace_on_failure` | `true` | On a failure, print the failed task and a few diagnostics in the SURF log and in `/etc/isaac/INSTALL-FAILED`, and keep the workspace (SURF hides the output of a component with a secret and deletes the workspace on failure). `false` = fail as before |
 
 **Secret:** the NGC API key is provided as the var `ngc_api_key` from a **SURF collaboration secret (Vault)**.
-
-**Versions (2026-09-22):** `sim` = Isaac Sim **6.1.0** GA (2026-09-10) · `lab` = Isaac Lab **3.0.0 RC1** (`v3.0.0-EA`, 2026-09-16, GA targeted end of October 2026) on Isaac Sim 6.1 · `full-isaac` = Arena **release/0.3.0** (0.3 Alpha, 2026-09-10) which still builds on `isaac-sim:6.0.1`. Isaac Lab 3.0 needs Python 3.12 and the pre-built image now runs its runtime as uid 1000 (`isaaclab`), which matches the `isaac_uid` this component already used.
 
 ### Pinning images
 By default the playbook pulls the newest version on NGC, so two workstations made a month apart can run different versions. To stay on a version, set `isaac_sim_version` / `isaac_lab_version` to its tag. To freeze a deploy exactly, take the digest the playbook reports (also in `/etc/isaac/image-digest` on the workstation) and set the parameter to `nvcr.io/nvidia/isaac-sim@sha256:<digest>`. To resolve a digest without a workstation, from any machine logged in to NGC:
@@ -114,18 +111,12 @@ docker buildx imagetools inspect nvcr.io/nvidia/isaac-sim:6.1.0 | grep Digest
 docker buildx imagetools inspect nvcr.io/nvidia/isaac-lab:3.0.0-rc1 | grep Digest
 ```
 
-### GPU flavours: A10 and RTX 6000
-The component runs on SURF HPC Cloud's `A10` flavours and on the `RTX 6000` flavour that replaces the RTX 2080 (service notice 2026-10-28). SURF's RTX 6000 is the **RTX PRO 6000 Blackwell** (96 GB, compute capability 12.0). Add the flavour to the catalog item in the portal; nothing else changes per flavour:
-- **Driver:** the same R580 pin, with the open kernel modules (default `nvidia_kernel_modules: open`). Blackwell does not run on the proprietary modules. Check after the first boot: `cat /proc/driver/nvidia/version` shows `Open Kernel Module`.
-- **Images:** Isaac Sim 6.1 lists the RTX PRO 6000 Blackwell as its "Ideal" GPU; the NGC images ship a PyTorch with sm_120.
-- **Prices:** SURF has one GPU credit tariff in 2026 and will differentiate by GPU type from 2027.
-
-### Multiple GPUs (e.g. 2× A10)
-The unit starts the container with `--gpus all`, so every GPU on the flavour is visible inside it. Isaac Sim renders/streams on one GPU; Isaac Lab training picks its device per run, e.g. `./isaaclab.sh -p scripts/... --device cuda:1` to keep training off the GPU that drives the stream. All GPUs stay on the R580 driver branch.
+### GPUs
+Runs on SURF's `A10` and `RTX 6000` (RTX PRO 6000 Blackwell) flavours with the R580 driver and open kernel modules. With several GPUs the container sees all of them (`--gpus all`); pick the training GPU per run with `--device cuda:N`.
 
 **Catalog item order:** `… → CUDA component → this component`
 
-> **First boot:** the CUDA component installs a newer driver, so this component replaces it with R580 (open kernel modules). The new driver only loads after a reboot — SURF does not reboot automatically. After the first provisioning, `nvidia-smi` reports a "Driver/library version mismatch"; reboot the workspace once (`sudo systemctl reboot -i`). With `isaac_autostart: true` `isaac.service` then comes up on its own; otherwise start it with `sudo systemctl start isaac`.
+**First boot:** the driver is replaced by R580, which only loads after a reboot. If `nvidia-smi` reports a "Driver/library version mismatch", run `sudo systemctl reboot -i` once.
 
 ### Storage layout (lab)
 Following the [Isaac Lab Docker volumes](https://isaac-sim.github.io/IsaacLab/main/source/deployment/docker.html#understanding-the-mounted-volumes), storage is split by what is worth keeping. The container runs as a non-root uid (`isaac_uid`) that owns these dirs, because the image runs as root but SURF's external volume squashes root.
@@ -142,37 +133,12 @@ Following the [Isaac Lab Docker volumes](https://isaac-sim.github.io/IsaacLab/ma
 
 Caches on scratch cost only a slower first run after a reboot, not data loss (SURF: caches → scratch, persistent data → external volume).
 
-### Known headless warnings (cosmetic)
-The headless container logs a few harmless errors. Training (e.g. `Isaac-Cartpole-v0`) completes normally despite them:
-
-- **`OmniHub: Hub failed to launch …`** — seen with the 3.0.0-beta images (the container forbade OmniHub from starting); the 3.0.0-rc1 image lets OmniHub start with its cache in `/var/cache/hub` (inside the container, lost on restart). Assets are still fetched from the cloud until the asset-cache component lands.
-- **`FileNotFoundError … pip_prebundle/packaging/__init__.py`** → `isaacsim.core.experimental.objects` / `isaacsim.asset.importer.heightmap` fail to load. A beta-image defect ([IsaacLab #5351](https://github.com/isaac-sim/IsaacLab/issues/5351)); these extensions are not used by the RL tasks.
-- **`(unhealthy)` in `docker ps`** — the image HEALTHCHECK probes a running Isaac app; in idle/headless (`sleep infinity`) it reports unhealthy while `docker exec` training works fine.
-
 ### Streaming and network access
-For viewing the Isaac Sim / Lab / Arena GUI, the container runs a **WebRTC** stream. The client connects to the workstation's public IP and receives the video stream.
-
-The client can be downloaded from NVIDIA's site: [Isaac Sim WebRTC Streaming Client](https://docs.isaacsim.omniverse.nvidia.com/latest/installation/download.html#isaac-sim-latest-release).
-
-Isaac streaming needs two ports reachable from your client:
-
-- `49100/TCP` — signaling (`isaac_signal_port`)
-- `47998/UDP` — media / video (`isaac_stream_port`)
-
-There are **two alternative ways** to make the workstation reachable. Pick one — they set `isaacsim_host` to different values and are not combined:
+The GUI is streamed over WebRTC (`49100/TCP` signaling, `47998/UDP` media) to NVIDIA's [Isaac Sim WebRTC Streaming Client](https://docs.isaacsim.omniverse.nvidia.com/latest/installation/download.html#isaac-sim-latest-release). Two ways to reach it:
 
 **Option A — public ports (simplest, for testing).** Leave the `wireguard` component out of the catalog item (or set `isaac_stream_over_wireguard=false`), open `49100/TCP` and `47998/UDP` to your client IP (`/32`) in the catalog item's access rules. Set `isaacsim_host` via the **Resource** source type with value `workspace_fqdn`, so the stream advertises the workspace's public DNS name.
 
 **Option B — WireGuard (no public WebRTC ports, recommended).** Put the [`wireguard`](#wireguard) component before this one and open only the WireGuard port (`51820/UDP`) in the access rules. This component finds the tunnel and advertises its IP (default `10.8.0.1`) instead of `isaacsim_host`; leave `isaacsim_host` at its default. Bring the tunnel up on your client and point the Isaac Sim WebRTC client at `10.8.0.1`.
-
-> **Catalog items from before 2026-11-12** passed `wireguard_enabled` and the other `wireguard_*` parameters to this component, which installed WireGuard itself. Add the `wireguard` component before this one, move the `wireguard_*` parameters to it and remove `wireguard_enabled`. Keep the `wireguard_private_key` secret, so the clients do not notice the change. A workstation that is already running keeps its tunnel; the playbook only stops when `wireguard_enabled=true` is passed and no tunnel exists.
-
-> The value applied to `isaacsim_host` comes from the catalog item and is (re)applied on create/rebuild — a normal reboot keeps any manual change, a rebuild resets it to the catalog value.
-
-For more information, see [Livestream Clients](https://docs.omniverse.nvidia.com/app_isaacsim/app_isaacsim/streaming.html).
-
-
-> `full-isaac` is the heaviest option (full Sim + Lab + Arena + GR00T/openpi clients; Arena 0.3 is Alpha: APIs still move) and pulls many assets. Pick it when you need the **editor + training (+ benchmarking) on one workstation with one volume**; for pure headless training jobs the lighter `lab` image is faster.
 
 ---
 
@@ -207,18 +173,9 @@ PolyScope in the browser: `http://10.8.0.1:6080/vnc.html?autoconnect=1&resize=sc
 
 Start on demand: `sudo systemctl start ursim` (about a minute until PolyScope is up and switched to Remote), stop with `sudo systemctl stop ursim`. Smoke test (power on, brakes released, two `moveJ`s): `/opt/ursim/venv/bin/python /opt/ursim/test_rtde.py`. Logs: `docker logs -f ursim`.
 
-### Why Remote Control is switched automatically
+### Start script
 
-Two PolyScope states block external control, on URSim exactly as on the real arm:
-
-- **Unconfirmed safety configuration.** RTDE accepts the connection but never starts streaming (`Failed to start RTDE data synchronization`). Confirmed once, it is stored in the installation in `<volume>/ursim/programs`.
-- **Local mode.** ur_rtde refuses with `Please enable remote control on the robot!`. Remote Control is enabled in the settings (seeded into `<volume>/ursim/polyscope`), but PolyScope **always boots in Local**, and there is no API to switch.
-
-`ursim-ready.sh` (run by `ursim.service` after every start) therefore clicks both through VNC. Switch back to Local in PolyScope (top right) to run programs from the screen yourself. URSim uses UR's default safety limits, not those of your cell.
-
-### Why the arm is moved after a start
-
-URSim always boots in the same pose, (0, -90, 90, -90, -90, 0) degrees. In the model of the Paradaim cell that pose lies 74 mm inside the cell. The planner validates every motion against the cell before it reaches the robot, also the move home, so on a freshly started URSim it refused everything until the arm had been moved out by hand (`--allow-escape`, simulator only). `ursim-ready.sh` therefore powers the arm on, releases the brakes and moves it to `ursim_start_joints` with one `moveJ`. Nothing checks that move against a cell, which is fine for a simulator; it is the reason this lives in the URSim component and not in robot code. The smoke test `test_rtde.py` starts from the pose the arm is in and returns to it.
+After every start `ursim-ready.sh` confirms the safety configuration, switches PolyScope to Remote Control (PolyScope always boots in Local) and moves the arm to `ursim_start_joints`, because the boot pose lies inside the Paradaim cell model and the planner would refuse every move. URSim uses UR's default safety limits, not those of the real cell.
 
 ### Storage
 
@@ -274,14 +231,6 @@ The server has **no login and no TLS**: it is meant for the tunnel only. Never b
 On the laptop, in the planner repository: `uv run python scripts/planserver.py health --url http://10.8.0.1:8780`, and `scripts/ursim_foxglove.py --planserver http://10.8.0.1:8780` for the Foxglove controls. Logs: `journalctl -u planserver -f` (one line per request with its duration and outcome).
 
 To serve a newer planner, rerun the component: it updates the clone to `planner_ref`, syncs the Python environment with the lockfile and restarts the service.
-
----
-
-## NVIDIA Omniverse asset cache
-
-> **Not built yet** — planned component.
-
-Isaac Sim/Lab loads its 3D assets (robots, environments, materials) from the cloud through Omniverse by default. In the minimal container the cache service (OmniHub) does not start, so every run fetches the assets again: slower loading and log noise. The Omniverse asset cache component will provide a local cache of the assets on persistent storage, so that Isaac Sim/Lab can load them from disk instead of the cloud.
 
 ---
 
