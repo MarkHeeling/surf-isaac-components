@@ -337,8 +337,9 @@
         #   1. the given directory exists and lies on a separate volume -> use it
         #   2. exactly one volume is mounted under /data -> use that one, so a catalog
         #      item that says isaac-data also works with a volume named isaac-data-ross
-        #   3. the given directory exists on the boot disk -> use it, with a warning
-        #   4. otherwise stop and list the volumes that are mounted
+        #   3. the given directory on the boot disk (when it exists or no volume is mounted), with a warning
+        #   4. auto without any volume: /data/isaac-data on the boot disk, with a warning
+        #   5. auto with several volumes: stop and list them
         # The result goes into isaac_data_dir, because a catalog parameter arrives as an
         # extra var that set_fact cannot override.
         - name: Directory asked for by isaac_data_root ("" = auto)
@@ -372,7 +373,8 @@
                    if isaac_data_wanted | length > 0 and isaac_data_wanted is directory
                       and (isaac_data_wanted_mount.stdout | default('/') | trim) not in ['', '/']
                  else isaac_data_volumes[0] if isaac_data_volumes | length == 1
-                 else isaac_data_wanted if isaac_data_wanted | length > 0 and isaac_data_wanted is directory
+                 else isaac_data_wanted if isaac_data_wanted | length > 0 and (isaac_data_wanted is directory or isaac_data_volumes | length == 0)
+                 else '/data/isaac-data' if isaac_data_volumes | length == 0
                  else '' }}
 
         - name: Fail clearly when no volume fits
@@ -396,10 +398,11 @@
 
         - name: Warn when the data directory is not a separate volume
           ansible.builtin.debug:
-            msg: >-
-              WARNING: {{ isaac_data_dir }} is not on a separate volume, so the data land on the boot
-              disk and are lost with the workspace. Attach the storage volume.
-          when: isaac_data_dir not in isaac_data_volumes and isaac_data_dir == isaac_data_wanted
+            msg:
+              - "WARNING: {{ isaac_data_dir }} is not on a separate volume, so the data land on the boot disk and are lost with the workspace. Attach the storage volume."
+              - "Later: pause the workspace, attach a storage volume and resume. SURF mounts it at /data/<volume>. Then move the data over and link the old path to it:"
+              - "sudo systemctl stop isaac ursim planserver; sudo cp -a {{ isaac_data_dir }}/. /data/<volume>/ && sudo mv {{ isaac_data_dir }} {{ isaac_data_dir }}.boot && sudo ln -s /data/<volume> {{ isaac_data_dir }}"
+          when: isaac_data_dir not in isaac_data_volumes
                 and (isaac_data_wanted_mount.stdout | default('/') | trim) in ['', '/']
 
         - name: Fail clearly on an unknown isaac_variant

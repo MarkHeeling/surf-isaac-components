@@ -113,7 +113,7 @@ Then `wg-quick up wg0`. To add a peer later, add its key to `wireguard_peers` an
 | `image_sim` / `image_lab` | `""` | Optional full image reference, wins over the version (`""` and `latest` both mean: use the version): e.g. `nvcr.io/nvidia/isaac-sim@sha256:<digest>` to pin exactly. The tag and digest actually pulled are printed by the playbook and stored in `/etc/isaac/image-digest` (see [Pinning images](#pinning-images)). **Leave it empty to get the newest version**: a catalog item that still sets it stays on that image |
 | `image_full` | `""` | Empty (default) = build full-isaac from source at provisioning. Set to a registry digest to pull a pre-built image instead |
 | `arena_ref` | `8737b4ce…` | full-isaac build-on-deploy: Arena git commit/tag/branch to build. Default = `release/0.3.0` tip (2026-09-15, Arena 0.3 Alpha, builds on `isaac-sim:6.0.1` + Isaac Lab 3.0). Change it to roll forward |
-| `isaac_data_root` | `auto` | The **persistent data volume** (survives a rebuild). `auto` = the only volume SURF mounted under `/data` (SURF mounts a volume at `/data/<volume-name>`). Or give its **name** (`isaac-data`) or mount path (`/data/isaac-data`); a name gets `/data/` in front. A name that is not mounted falls back to the only mounted volume, so a catalog item that says `isaac-data` also works with a volume named `isaac-data-ross`. With several volumes, name the one to use. The playbook prints which volume it took and stops (with the list of mounted volumes) when none fits |
+| `isaac_data_root` | `auto` | The **persistent data volume** (survives a rebuild). `auto` = the only volume SURF mounted under `/data` (SURF mounts a volume at `/data/<volume-name>`). Or give its **name** (`isaac-data`) or mount path (`/data/isaac-data`); a name gets `/data/` in front. A name that is not mounted falls back to the only mounted volume, so a catalog item that says `isaac-data` also works with a volume named `isaac-data-ross`. Without any volume the data go to `/data/isaac-data` on the boot disk, with a warning: Isaac works, but the data are lost with the workspace. With several volumes, name the one to use. The playbook prints which directory it took and stops (with the list of mounted volumes) when a given name does not fit |
 | `scratch_root` | `/mnt/scratch` | Mount point of the **ephemeral scratch disk** (fast local NVMe, auto-added on GPU flavours, **wiped on reboot**). Holds the regenerable Omniverse/Kit caches. The unit recreates the dirs at each start |
 | `isaacsim_host` | `127.0.0.1` | Address the streaming client connects to. `127.0.0.1` only works locally. For remote streaming set it to a reachable address. The easiest way is SURF's **Resource** source type with value `workspace_fqdn` (auto-fills the workspace DNS name). With a WireGuard tunnel on the workspace (the `wireguard` component) it is ignored: the stream is advertised on the tunnel IP |
 | `isaac_autostart` | `false` | Start the container at boot. `false` = installed but stopped, so the GPU stays free for training. Start it when needed with `sudo systemctl start isaac` (stop: `sudo systemctl stop isaac`). `true` = enabled and started |
@@ -143,6 +143,18 @@ Runs on SURF's `A10` and `RTX 6000` (RTX PRO 6000 Blackwell) flavours with the R
 **Catalog item order:** `… → CUDA component → this component`
 
 **First boot:** SURF's CUDA component installs a newer driver, which this component replaces by R580. The playbook then tries to load R580 right away. If a kernel module stays busy, the old one keeps running and `nvidia-smi` reports a "Driver/library version mismatch" (also in the failure report). That is expected and does not break the install: run `sudo systemctl reboot -i` once.
+
+### Without a storage volume
+The components also install without a volume: the data then go to `/data/isaac-data` on the boot disk, and the log shows a warning. To move them to a volume later, pause the workspace, attach the volume and resume. SURF mounts it at `/data/<volume>`. Then:
+
+```bash
+sudo systemctl stop isaac ursim planserver
+sudo cp -a /data/isaac-data/. /data/<volume>/
+sudo mv /data/isaac-data /data/isaac-data.boot
+sudo ln -s /data/<volume> /data/isaac-data
+```
+
+The services keep their paths through the link. Delete `/data/isaac-data.boot` once everything works.
 
 ### Storage layout (lab)
 Following the [Isaac Lab Docker volumes](https://isaac-sim.github.io/IsaacLab/main/source/deployment/docker.html#understanding-the-mounted-volumes), storage is split by what is worth keeping. The container runs as a non-root uid (`isaac_uid`) that owns these dirs, because the image runs as root but SURF's external volume squashes root.

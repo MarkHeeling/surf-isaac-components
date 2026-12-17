@@ -2,6 +2,12 @@
 
 Changes to the SURF components. Images are pinned by digest.
 
+## 2026-12-17 — Components install without a storage volume
+- `isaac_data_root`, `ursim_data_root` and `planserver_data_root` on `auto` with no volume under `/data`: the data go to `/data/isaac-data` on the boot disk, with a warning, instead of stopping. A given name that does not exist is also used on the boot disk when no volume is mounted
+- With volumes mounted, a name that fits none of them still stops with the list
+- The plan server without blocks serves the fixture from the repository, so it also works without a volume
+- The warning in the log gives the commands to move the data to a volume attached later (also in the README under "Without a storage volume")
+
 ## 2026-12-17 — Storage volume with another name, driver without a reboot
 - `isaac_data_root`, `ursim_data_root` and `planserver_data_root` default to `auto`: the only volume mounted under `/data`
 - A name that is not mounted (e.g. `isaac-data` while the volume is `isaac-data-ross`) falls back to the only mounted volume; with several volumes the playbook stops and lists them
