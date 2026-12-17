@@ -267,7 +267,7 @@ To serve a newer planner, rerun the component: it updates the clone to `planner_
 ## Code comments
 
 Every playbook and script starts with a comment on what it does; tasks have a `name` that says what they
-do, and longer functions have a line of explanation.
+do, and a function has a line of explanation where its name does not say enough.
 
 ## References
 
