@@ -2,8 +2,10 @@
 
 Changes to the SURF components. Images are pinned by digest.
 
-## 2026-12-17 — URSim installs again on a workspace without a volume
-- `ursim_data_root=auto` with no volume under `/data` puts the data on the boot disk (`/data/isaac-data/ursim`) with a warning, as before the switch to `auto`. Isaac and the plan server still stop without a volume
+## 2026-12-17 — Components install without a storage volume
+- `isaac_data_root`, `ursim_data_root` and `planserver_data_root` on `auto` with no volume under `/data`: the data go to `/data/isaac-data` on the boot disk, with a warning, instead of stopping. A given name that does not exist is also used on the boot disk when no volume is mounted
+- With volumes mounted, a name that fits none of them still stops with the list
+- The plan server without blocks serves the fixture from the repository, so it also works without a volume
 
 ## 2026-12-17 — Storage volume with another name, driver without a reboot
 - `isaac_data_root`, `ursim_data_root` and `planserver_data_root` default to `auto`: the only volume mounted under `/data`
