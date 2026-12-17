@@ -1,3 +1,5 @@
+// Settings page of the extension: shows the saved settings and stores changes.
+
 import { DEFAULT_SETTINGS } from './surf.js'
 
 const form = document.getElementById('form')

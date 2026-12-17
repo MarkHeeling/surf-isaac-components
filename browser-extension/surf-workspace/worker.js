@@ -134,6 +134,7 @@ export function createWorker(io) {
     }
   }
 
+  // Fetches the workspaces from SURF, updates the badge and sends notifications when something changed.
   async function doRefresh({ force = false, reset = false } = {}) {
     const loaded = await load()
     const { settings } = loaded

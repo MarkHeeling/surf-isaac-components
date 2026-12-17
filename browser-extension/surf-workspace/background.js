@@ -21,6 +21,7 @@ const worker = createWorker({
   now: () => Date.now(),
 })
 
+// Sets the poll alarm to the interval the worker needs right now.
 async function schedule() {
   const periodInMinutes = await worker.pollMinutes()
   const current = await chrome.alarms.get('poll')
