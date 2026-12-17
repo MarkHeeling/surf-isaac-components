@@ -35,9 +35,10 @@
     planserver_dir: "/opt/planserver"
 
     # --- What it serves -------------------------------------------------------------
-    # Persistent data volume (name or mount path, same rule as isaac_data_root).
+    # Persistent data volume: "auto" (the only volume under /data), its name or its
+    # mount path. Same rules as isaac_data_root.
     # Relative paths below are relative to it.
-    planserver_data_root: "isaac-data"
+    planserver_data_root: "auto"
     # Block directories of the dataset (problems/, pointclouds/, trajectories_s*.zarr),
     # comma/space separated, e.g. "v5/block_00". Empty = the eight environments of the
     # fixture in the repository, so the server answers out of the box.
@@ -79,11 +80,76 @@
           stored expert trajectories and the model on the CPU.
       when: ps_mode == 'gpu'
 
-    - name: Paths from the parameters
+    # planserver_data_root is "auto", the volume's name or its mount path. SURF mounts each
+    # storage volume at /data/<volume-name>. Same rules as isaac_data_root:
+    #   1. the given directory exists and lies on a separate volume -> use it
+    #   2. exactly one volume is mounted under /data -> use that one, so a catalog
+    #      item that says isaac-data also works with a volume named isaac-data-ross
+    #   3. the given directory exists on the boot disk -> use it, with a warning
+    #   4. otherwise stop and list the volumes that are mounted
+    - name: Directory asked for by planserver_data_root ("" = auto)
+      ansible.builtin.set_fact:
+        ps_data_wanted: >-
+          {%- set r = (planserver_data_root | string | trim | regex_replace('/+$', '')) -%}
+          {{ '' if r | lower in ['', 'auto'] else (r if r.startswith('/') else '/data/' ~ r) }}
+        ps_data_volumes: >-
+          {{ ansible_facts['mounts'] | map(attribute='mount') | select('match', '^/data/[^/]+$')
+             | unique | sort }}
+
+    - name: Fail clearly on a placeholder planserver_data_root
+      ansible.builtin.fail:
+        msg: >-
+          planserver_data_root='{{ planserver_data_root }}' is not a volume name or path.
+          Use auto, the name of the storage volume (e.g. isaac-data) or its mount path (/data/isaac-data).
+      when: >-
+        ('<' in ps_data_wanted) or ('>' in ps_data_wanted) or (ps_data_wanted in ['/', '/data'])
+
+    - name: Mount point that holds the asked directory
+      ansible.builtin.command: "findmnt -n -o TARGET --target {{ ps_data_wanted | quote }}"
+      register: ps_data_wanted_mount
+      changed_when: false
+      failed_when: false
+      when: ps_data_wanted | length > 0 and ps_data_wanted is directory
+
+    - name: Pick the volume
       ansible.builtin.set_fact:
         ps_volume_dir: >-
-          {%- set r = (planserver_data_root | string | trim | regex_replace('/+$', '')) -%}
-          {{ r if r.startswith('/') else '/data/' ~ r }}
+          {{ ps_data_wanted
+               if ps_data_wanted | length > 0 and ps_data_wanted is directory
+                  and (ps_data_wanted_mount.stdout | default('/') | trim) not in ['', '/']
+             else ps_data_volumes[0] if ps_data_volumes | length == 1
+             else ps_data_wanted if ps_data_wanted | length > 0 and ps_data_wanted is directory
+             else '' }}
+
+    - name: Fail clearly when no volume fits
+      ansible.builtin.fail:
+        msg: >-
+          {{ ('No storage volume found under /data. Attach the storage volume to the workspace.'
+              if ps_data_volumes | length == 0 else
+              'Several volumes are mounted (' ~ (ps_data_volumes | join(', ')) ~ '). Set planserver_data_root to the one to use.')
+             if ps_data_wanted | length == 0 else
+             (ps_data_wanted ~ ' does not exist. Volumes mounted under /data: '
+              ~ ((ps_data_volumes | join(', ')) if ps_data_volumes | length > 0 else 'none')
+              ~ '. Set planserver_data_root to one of them, or attach the storage volume.') }}
+      when: ps_volume_dir | length == 0
+
+    - name: Report the volume
+      ansible.builtin.debug:
+        msg: >-
+          Blocks and checkpoint are read from {{ ps_volume_dir }}{{
+            (' (planserver_data_root=' ~ planserver_data_root ~ ' is not mounted; using the only volume instead)')
+            if ps_data_wanted | length > 0 and ps_volume_dir != ps_data_wanted else '' }}.
+
+    - name: Warn when the data directory is not a separate volume
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: {{ ps_volume_dir }} is not on a separate volume. The blocks and
+          checkpoint are expected on the storage volume: attach it.
+      when: ps_volume_dir not in ps_data_volumes and ps_volume_dir == ps_data_wanted
+            and (ps_data_wanted_mount.stdout | default('/') | trim) in ['', '/']
+
+    - name: Paths from the parameters
+      ansible.builtin.set_fact:
         ps_planner_dir: >-
           {{ (planner_checkout | string | trim | regex_replace('/+$', ''))
              if (planner_checkout | string | trim | length > 0) else planserver_dir ~ '/planner' }}
