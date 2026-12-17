@@ -2,6 +2,12 @@
 
 Changes to the SURF components. Images are pinned by digest.
 
+## 2026-12-17 — Storage volume with another name, driver without a reboot
+- `isaac_data_root`, `ursim_data_root` and `planserver_data_root` default to `auto`: the only volume mounted under `/data`
+- A name that is not mounted (e.g. `isaac-data` while the volume is `isaac-data-ross`) falls back to the only mounted volume; with several volumes the playbook stops and lists them
+- `nvidia-isaac-sim-lab-arena`: after the switch to R580 the playbook swaps the kernel module, so `nvidia-smi` works without a reboot when no module is busy. Otherwise the "Driver/library version mismatch" stays until the reboot, as before
+- Volume choice tested with ansible-core 2.16 and 2.22 in a container with a tmpfs as volume; the module swap is not run on a workspace
+
 ## 2026-12-11 — Isaac: a failure is reported instead of hidden
 - `nvidia-isaac-sim-lab-arena`: new parameter `isaac_keep_workspace_on_failure` (default `true`)
 - The result of a `no_log` task (NGC login) is never printed, and the NGC key is masked anywhere in the report

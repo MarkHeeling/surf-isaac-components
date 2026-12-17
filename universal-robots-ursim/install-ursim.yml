@@ -15,10 +15,11 @@
     ursim_version: "5.21"
     ursim_robot_model: "UR5E"          # UR3E, UR5E, UR7E, UR10E, UR12E, UR16E, UR15, UR20, UR30
 
-    # Persistent data volume (name or mount path, same rule as isaac_data_root).
+    # Persistent data volume: "auto" (the only volume under /data), its name or its
+    # mount path. Same rules as isaac_data_root.
     # Programs, the installation (incl. the confirmed safety config) and PolyScope
     # settings live in <volume>/ursim and survive a rebuild.
-    ursim_data_root: "isaac-data"
+    ursim_data_root: "auto"
 
     # Host address the published ports listen on. Default = the WireGuard tunnel IP,
     # so PolyScope/RTDE are never on the public interface. Use 127.0.0.1 without
@@ -54,29 +55,79 @@
 
   tasks:
     # ------------------------------------------------------------ 1. Data directory
-    - name: Data directory from the volume name or path
+    # ursim_data_root is "auto", the volume's name or its mount path. SURF mounts each
+    # storage volume at /data/<volume-name>. Same rules as isaac_data_root:
+    #   1. the given directory exists and lies on a separate volume -> use it
+    #   2. exactly one volume is mounted under /data -> use that one, so a catalog
+    #      item that says isaac-data also works with a volume named isaac-data-ross
+    #   3. otherwise the given directory, on the boot disk, with a warning
+    #   4. auto with no single volume: stop and list the volumes
+    - name: Directory asked for by ursim_data_root ("" = auto)
       ansible.builtin.set_fact:
-        ursim_data_dir: >-
+        ursim_data_wanted: >-
           {%- set r = (ursim_data_root | string | trim | regex_replace('/+$', '')) -%}
-          {{ (r if r.startswith('/') else '/data/' ~ r) ~ '/ursim' }}
-        ursim_volume_dir: >-
-          {%- set r = (ursim_data_root | string | trim | regex_replace('/+$', '')) -%}
-          {{ r if r.startswith('/') else '/data/' ~ r }}
-        ursim_image: "universalrobots/ursim_e-series:{{ ursim_version | string | trim }}"
-        ursim_host_ip: "{{ ursim_subnet | regex_replace('\\.\\d+/\\d+$', '.1') }}"
+          {{ '' if r | lower in ['', 'auto'] else (r if r.startswith('/') else '/data/' ~ r) }}
+        ursim_data_volumes: >-
+          {{ ansible_facts['mounts'] | map(attribute='mount') | select('match', '^/data/[^/]+$')
+             | unique | sort }}
 
-    - name: Check that the volume is mounted
-      ansible.builtin.command: "mountpoint -q {{ ursim_volume_dir }}"
-      register: ursim_volume_mounted
+    - name: Fail clearly on a placeholder ursim_data_root
+      ansible.builtin.fail:
+        msg: >-
+          ursim_data_root='{{ ursim_data_root }}' is not a volume name or path.
+          Use auto, the name of the storage volume (e.g. isaac-data) or its mount path (/data/isaac-data).
+      when: >-
+        ('<' in ursim_data_wanted) or ('>' in ursim_data_wanted) or (ursim_data_wanted in ['/', '/data'])
+
+    - name: Mount point that holds the asked directory
+      ansible.builtin.command: "findmnt -n -o TARGET --target {{ ursim_data_wanted | quote }}"
+      register: ursim_data_wanted_mount
       changed_when: false
       failed_when: false
+      when: ursim_data_wanted | length > 0 and ursim_data_wanted is directory
 
-    - name: Warn when the data directory is not on a separate volume
+    - name: Pick the volume
+      ansible.builtin.set_fact:
+        ursim_volume_dir: >-
+          {{ ursim_data_wanted
+               if ursim_data_wanted | length > 0 and ursim_data_wanted is directory
+                  and (ursim_data_wanted_mount.stdout | default('/') | trim) not in ['', '/']
+             else ursim_data_volumes[0] if ursim_data_volumes | length == 1
+             else ursim_data_wanted if ursim_data_wanted | length > 0
+             else '' }}
+
+    - name: Fail clearly when no volume fits
+      ansible.builtin.fail:
+        msg: >-
+          {{ ('No storage volume found under /data. Attach the storage volume to the workspace.'
+              if ursim_data_volumes | length == 0 else
+              'Several volumes are mounted (' ~ (ursim_data_volumes | join(', ')) ~ '). Set ursim_data_root to the one to use.')
+             if ursim_data_wanted | length == 0 else
+             (ursim_data_wanted ~ ' does not exist. Volumes mounted under /data: '
+              ~ ((ursim_data_volumes | join(', ')) if ursim_data_volumes | length > 0 else 'none')
+              ~ '. Set ursim_data_root to one of them, or attach the storage volume.') }}
+      when: ursim_volume_dir | length == 0
+
+    - name: Report the volume
       ansible.builtin.debug:
         msg: >-
-          WARNING: {{ ursim_volume_dir }} is not a mount point, so URSim programs and
-          settings land on the boot disk and are lost with the workspace.
-      when: ursim_volume_mounted.rc != 0
+          URSim programs and settings go to {{ ursim_volume_dir }}/ursim{{
+            (' (ursim_data_root=' ~ ursim_data_root ~ ' is not mounted; using the only volume instead)')
+            if ursim_data_wanted | length > 0 and ursim_volume_dir != ursim_data_wanted else '' }}.
+
+    - name: Warn when the data directory is not a separate volume
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: {{ ursim_volume_dir }} is not on a separate volume, so ursim programs and settings land on the boot
+          disk and are lost with the workspace. Attach the storage volume.
+      when: ursim_volume_dir not in ursim_data_volumes and ursim_volume_dir == ursim_data_wanted
+            and (ursim_data_wanted_mount.stdout | default('/') | trim) in ['', '/']
+
+    - name: Data directory and image
+      ansible.builtin.set_fact:
+        ursim_data_dir: "{{ ursim_volume_dir }}/ursim"
+        ursim_image: "universalrobots/ursim_e-series:{{ ursim_version | string | trim }}"
+        ursim_host_ip: "{{ ursim_subnet | regex_replace('\\.\\d+/\\d+$', '.1') }}"
 
     # Owned by root: the container writes as root. 0777 keeps it writable if the
     # volume squashes root.

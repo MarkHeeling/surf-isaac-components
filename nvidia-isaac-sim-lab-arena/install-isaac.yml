@@ -54,9 +54,11 @@
     arena_src_dir: "/opt/IsaacLab-Arena"
 
     # Persistent data volume (survives a workspace rebuild). SURF mounts an
-    # external volume at /data/<volume-name>. Give the volume's name ("isaac-data")
-    # or its full mount path ("/data/isaac-data"); a name gets /data/ in front.
-    isaac_data_root: "isaac-data"
+    # external volume at /data/<volume-name>. "auto" = the only volume under /data.
+    # Or give the volume's name ("isaac-data") or its mount path ("/data/isaac-data");
+    # a name gets /data/ in front. A name that is not mounted falls back to the only
+    # mounted volume (e.g. isaac-data-ross).
+    isaac_data_root: "auto"
     # Ephemeral scratch: fast local NVMe, auto-added on GPU flavours, wiped on
     # reboot. Holds the regenerable caches; the systemd unit recreates the dirs
     # at each start. SURF guidance: caches -> scratch, persistent data -> volume.
@@ -187,11 +189,36 @@
               Pin-Priority: -1
           when: manage_nvidia_driver | bool
 
-        - name: Report that a reboot is needed to load the new driver
+        # The SURF CUDA component loaded its own (newer) driver. After the swap to R580 the
+        # old kernel module is still loaded, so nvidia-smi reports "Driver/library version
+        # mismatch" until a reboot. On a fresh workspace nothing uses the GPU yet, so swap
+        # the module now. When a module stays busy, the reboot is still needed.
+        - name: Load the new driver without a reboot (best effort)
+          ansible.builtin.shell: |
+            systemctl stop nvidia-persistenced 2>/dev/null || true
+            for m in nvidia_uvm nvidia_drm nvidia_modeset nvidia_peermem nvidia; do
+              if lsmod | grep -q "^$m "; then rmmod "$m" || true; fi
+            done
+            modprobe nvidia || true
+            systemctl start nvidia-persistenced 2>/dev/null || true
+            nvidia-smi --query-gpu=driver_version --format=csv,noheader
+          args: { executable: /bin/bash }
+          register: nvidia_reload
+          changed_when: nvidia_reload.rc == 0
+          failed_when: false
+          when:
+            - manage_nvidia_driver | bool
+            - nvidia_install is defined
+            - nvidia_install.changed
+
+        - name: Report the driver after the change
           ansible.builtin.debug:
             msg: >-
-              NVIDIA driver changed. The running kernel module only becomes R580 after a reboot;
-              isaac.service comes up automatically on the next boot (Restart=on-failure).
+              {{ ('NVIDIA driver ' ~ nvidia_reload.stdout | trim ~ ' loaded, no reboot needed.')
+                 if nvidia_reload.rc | default(1) == 0 else
+                 'NVIDIA driver changed, but the old kernel module is still loaded, so nvidia-smi '
+                 ~ 'reports a Driver/library version mismatch. That is expected: reboot once '
+                 ~ '(sudo systemctl reboot -i) and the R580 driver is active.' }}
           when:
             - manage_nvidia_driver | bool
             - nvidia_install is defined
@@ -305,43 +332,75 @@
           ansible.builtin.set_fact:
             isaac_variant: "{{ isaac_option | trim | lower | replace('_', '-') }}"
 
-        # isaac_data_root may be the volume name or its mount path. The result goes into
-        # isaac_data_dir, because a catalog parameter arrives as an extra var that
-        # set_fact cannot override.
-        - name: Data directory from the volume name or path
+        # isaac_data_root is "auto", the volume's name or its mount path. SURF mounts
+        # each storage volume at /data/<volume-name>. Rules, in order:
+        #   1. the given directory exists and lies on a separate volume -> use it
+        #   2. exactly one volume is mounted under /data -> use that one, so a catalog
+        #      item that says isaac-data also works with a volume named isaac-data-ross
+        #   3. the given directory exists on the boot disk -> use it, with a warning
+        #   4. otherwise stop and list the volumes that are mounted
+        # The result goes into isaac_data_dir, because a catalog parameter arrives as an
+        # extra var that set_fact cannot override.
+        - name: Directory asked for by isaac_data_root ("" = auto)
           ansible.builtin.set_fact:
-            isaac_data_dir: >-
+            isaac_data_wanted: >-
               {%- set r = (isaac_data_root | string | trim | regex_replace('/+$', '')) -%}
-              {{ r if r.startswith('/') else '/data/' ~ r }}
+              {{ '' if r | lower in ['', 'auto'] else (r if r.startswith('/') else '/data/' ~ r) }}
+            isaac_data_volumes: >-
+              {{ ansible_facts['mounts'] | map(attribute='mount') | select('match', '^/data/[^/]+$')
+                 | unique | sort }}
 
         - name: Fail clearly on a placeholder isaac_data_root
           ansible.builtin.fail:
             msg: >-
               isaac_data_root='{{ isaac_data_root }}' is not a volume name or path.
-              Use the name of the storage volume (e.g. isaac-data) or its mount path (/data/isaac-data).
+              Use auto, the name of the storage volume (e.g. isaac-data) or its mount path (/data/isaac-data).
           when: >-
-            (isaac_data_root | string | trim | length == 0) or ('<' in isaac_data_dir) or ('>' in isaac_data_dir)
-            or (isaac_data_dir in ['/', '/data'])
+            ('<' in isaac_data_wanted) or ('>' in isaac_data_wanted) or (isaac_data_wanted in ['/', '/data'])
 
-        - name: Check that the volume is mounted
-          ansible.builtin.command: "mountpoint -q {{ isaac_data_dir }}"
-          register: isaac_data_mounted
+        - name: Mount point that holds the asked directory
+          ansible.builtin.command: "findmnt -n -o TARGET --target {{ isaac_data_wanted | quote }}"
+          register: isaac_data_wanted_mount
           changed_when: false
           failed_when: false
+          when: isaac_data_wanted | length > 0 and isaac_data_wanted is directory
 
-        - name: Fail clearly when the volume is missing
+        - name: Pick the data directory
+          ansible.builtin.set_fact:
+            isaac_data_dir: >-
+              {{ isaac_data_wanted
+                   if isaac_data_wanted | length > 0 and isaac_data_wanted is directory
+                      and (isaac_data_wanted_mount.stdout | default('/') | trim) not in ['', '/']
+                 else isaac_data_volumes[0] if isaac_data_volumes | length == 1
+                 else isaac_data_wanted if isaac_data_wanted | length > 0 and isaac_data_wanted is directory
+                 else '' }}
+
+        - name: Fail clearly when no volume fits
           ansible.builtin.fail:
             msg: >-
-              {{ isaac_data_dir }} does not exist. Attach the storage volume to the workspace
-              and check that isaac_data_root matches its name.
-          when: isaac_data_mounted.rc != 0 and not (isaac_data_dir is directory)
+              {{ ('No storage volume found under /data. Attach the storage volume to the workspace.'
+                  if isaac_data_volumes | length == 0 else
+                  'Several volumes are mounted (' ~ (isaac_data_volumes | join(', ')) ~ '). Set isaac_data_root to the one to use.')
+                 if isaac_data_wanted | length == 0 else
+                 (isaac_data_wanted ~ ' does not exist. Volumes mounted under /data: '
+                  ~ ((isaac_data_volumes | join(', ')) if isaac_data_volumes | length > 0 else 'none')
+                  ~ '. Set isaac_data_root to one of them, or attach the storage volume.') }}
+          when: isaac_data_dir | length == 0
+
+        - name: Report the data directory
+          ansible.builtin.debug:
+            msg: >-
+              Persistent data go to {{ isaac_data_dir }}{{
+                (' (isaac_data_root=' ~ isaac_data_root ~ ' is not mounted; using the only volume instead)')
+                if isaac_data_wanted | length > 0 and isaac_data_dir != isaac_data_wanted else '' }}.
 
         - name: Warn when the data directory is not a separate volume
           ansible.builtin.debug:
             msg: >-
-              WARNING: {{ isaac_data_dir }} is not a mount point, so the data land on the boot
+              WARNING: {{ isaac_data_dir }} is not on a separate volume, so the data land on the boot
               disk and are lost with the workspace. Attach the storage volume.
-          when: isaac_data_mounted.rc != 0 and (isaac_data_dir is directory)
+          when: isaac_data_dir not in isaac_data_volumes and isaac_data_dir == isaac_data_wanted
+                and (isaac_data_wanted_mount.stdout | default('/') | trim) in ['', '/']
 
         - name: Fail clearly on an unknown isaac_variant
           ansible.builtin.fail:
@@ -577,7 +636,7 @@
           ansible.builtin.shell: |
             echo "--- /data (volumes SURF mounted)"; ls -la /data 2>&1
             echo "--- block devices"; lsblk -o NAME,SIZE,TYPE,MOUNTPOINT 2>&1
-            echo "--- nvidia-smi"; nvidia-smi -L 2>&1 | head -5
+            echo "--- nvidia-smi (a 'Driver/library version mismatch' right after the driver change is expected and goes away after a reboot)"; nvidia-smi -L 2>&1 | head -5
             echo "--- driver packages"; dpkg -l 'nvidia-open*' 'nvidia-driver*' 'cuda-drivers*' 2>/dev/null | awk '/^[hi]i/{print $1, $2, $3}'
             echo "--- apt/dpkg locks"; (fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock 2>&1 || true)
           args: { executable: /bin/bash }
