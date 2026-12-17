@@ -41,11 +41,16 @@ through the order in the catalog item: `wireguard` first.
 
 A catalog item runs its components in order. `wireguard` goes first: the components after it look for the tunnel and listen on its IP.
 
-| Catalog item | Components, in order | Flavour |
+| Catalog item in the SURF portal | Components, in order | Flavour |
 |---|---|---|
-| Isaac workstation | SURF's CUDA component → `wireguard` → `nvidia-isaac-sim-lab-arena` → `universal-robots-ursim` → `paradaim-planserver` (the last two optional) | GPU |
-| Robot test server | `wireguard` → `universal-robots-ursim` → `paradaim-planserver` (`planserver_mode=cpu`) | CPU only |
-| Plan server with cuRobo (planned) | SURF's CUDA component → `wireguard` → `universal-robots-ursim` → `paradaim-planserver` (`planserver_mode=gpu`) | 1× RTX 6000 |
+| Nvidia Isaac Sim / Lab / Arena | SURF's CUDA component → `wireguard` → `nvidia-isaac-sim-lab-arena` → `universal-robots-ursim` (optional) | GPU |
+| Robot planserver | SURF's CUDA component → `wireguard` → `universal-robots-ursim` → `paradaim-planserver` | GPU (cuRobo) or CPU |
+
+In the portal the components are called *WireGuard*, *NVIDIA Isaac Sim / Lab / Arena*, *Universal Robots
+URSim* and *Paradaim plan server*. The plan server component runs from the branch `planserver-gpu-mode`,
+which adds the `gpu` mode with cuRobo. That branch is not on `main` yet. After a move to another GitHub
+organisation, change the repository URL, documentation URL and support contact of every item and component.
+The steps are in `OVERDRACHT.md` of `planner`.
 
 In the access rules of every item open only the WireGuard port (`51820/UDP`) and SSH.
 
