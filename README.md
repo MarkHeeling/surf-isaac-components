@@ -2,6 +2,32 @@
 
 SURF Research Cloud **components** (Ansible playbooks) for Isaac Sim / Lab / Arena, and for the services around a robot cell: a WireGuard tunnel, the Universal Robots simulator and the Paradaim plan server.
 
+## Requirements and versions
+
+| Part | Version |
+|---|---|
+| Platform | SURF Research Cloud workspace on Ubuntu, components run by SURF's Ansible runner |
+| NVIDIA driver | branch R580 with open kernel modules (CUDA 13) |
+| Isaac Sim / Lab / Arena | `isaac-sim:6.1.0`, `isaac-lab:3.0.0-rc1`, Arena at commit `8737b4c` (or `latest` at provisioning, see *Pinning images*) |
+| URSim | `universalrobots/ursim_e-series:5.21` (PolyScope 5.21, same as the real UR5e), External Control URCap 1.0.6 |
+| Plan server | `planner` from `MarkHeeling/planner` (versions in its README) |
+| Browser extension | Node.js 22 for the tests; runs in any Chromium browser |
+
+## Repository layout
+
+```
+wireguard/                   tunnel server; every other component listens on its IP
+nvidia-isaac-sim-lab-arena/  driver, Docker and Isaac Sim / Lab / Arena as a systemd container
+  files/ngc_latest_tag.py    picks the newest image tag on NGC
+universal-robots-ursim/      URSim as a container, with a ready script and an RTDE smoke test
+paradaim-planserver/         the plan server of planner as a systemd service
+browser-extension/           SURF Workspace extension: workspace status, start and stop
+.github/workflows/           builds the browser extension as a release zip
+```
+
+Each component is one playbook (`install-*.yml`) with its `templates/`. They depend on each other only
+through the order in the catalog item: `wireguard` first.
+
 ## Components
 
 | Component | Path | Purpose |
@@ -237,3 +263,18 @@ To serve a newer planner, rerun the component: it updates the clone to `planner_
 ## Browser extension: workspace status
 
 [`browser-extension/surf-workspace`](browser-extension/surf-workspace/README.md) is an extension for Helium (or any Chromium browser) that shows whether your workspace runs and whether its GPUs are available, and starts and stops it. It notifies you when the GPUs come free or a start fails, instead of waiting for the portal's timeout.
+
+## Code comments
+
+Every playbook starts with a comment on what the component does; tasks have a `name` that says
+what they do.
+
+## References
+
+| What | Where | Source | License | Date |
+|---|---|---|---|---|
+| Isaac Sim and Isaac Lab images | `nvidia-isaac-sim-lab-arena/` | NVIDIA NGC, <https://catalog.ngc.nvidia.com> | NVIDIA | 19-06-2026 |
+| Isaac Lab Arena (Dockerfile) | `nvidia-isaac-sim-lab-arena/install-isaac.yml` | <https://github.com/isaac-sim/IsaacLab-Arena> | Apache 2.0 | 22-09-2026 |
+| URSim image | `universal-robots-ursim/` | <https://hub.docker.com/r/universalrobots/ursim_e-series> | Universal Robots | 02-11-2026 |
+| External Control URCap | `universal-robots-ursim/install-ursim.yml` | <https://github.com/UniversalRobots/Universal_Robots_ExternalControl_URCap> | Apache 2.0 | 02-11-2026 |
+| Source Sans Pro | `browser-extension/surf-workspace/fonts/` | <https://github.com/adobe-fonts/source-sans> | SIL OFL 1.1 | 07-10-2026 |
