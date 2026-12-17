@@ -61,7 +61,8 @@
     #   2. exactly one volume is mounted under /data -> use that one, so a catalog
     #      item that says isaac-data also works with a volume named isaac-data-ross
     #   3. otherwise the given directory, on the boot disk, with a warning
-    #   4. auto with no single volume: stop and list the volumes
+    #   4. auto without any volume: /data/isaac-data on the boot disk, with a warning
+    #   5. auto with several volumes: stop and list them
     - name: Directory asked for by ursim_data_root ("" = auto)
       ansible.builtin.set_fact:
         ursim_data_wanted: >-
@@ -94,6 +95,7 @@
                   and (ursim_data_wanted_mount.stdout | default('/') | trim) not in ['', '/']
              else ursim_data_volumes[0] if ursim_data_volumes | length == 1
              else ursim_data_wanted if ursim_data_wanted | length > 0
+             else '/data/isaac-data' if ursim_data_volumes | length == 0
              else '' }}
 
     - name: Fail clearly when no volume fits
@@ -118,9 +120,9 @@
     - name: Warn when the data directory is not a separate volume
       ansible.builtin.debug:
         msg: >-
-          WARNING: {{ ursim_volume_dir }} is not on a separate volume, so ursim programs and settings land on the boot
+          WARNING: {{ ursim_volume_dir }} is not on a separate volume, so URSim programs and settings land on the boot
           disk and are lost with the workspace. Attach the storage volume.
-      when: ursim_volume_dir not in ursim_data_volumes and ursim_volume_dir == ursim_data_wanted
+      when: ursim_volume_dir not in ursim_data_volumes
             and (ursim_data_wanted_mount.stdout | default('/') | trim) in ['', '/']
 
     - name: Data directory and image
