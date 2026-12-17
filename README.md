@@ -10,7 +10,7 @@ SURF Research Cloud **components** (Ansible playbooks) for Isaac Sim / Lab / Are
 | NVIDIA driver | branch R580 with open kernel modules (CUDA 13) |
 | Isaac Sim / Lab / Arena | `isaac-sim:6.1.0`, `isaac-lab:3.0.0-rc1`, Arena at commit `8737b4c` (or `latest` at provisioning, see *Pinning images*) |
 | URSim | `universalrobots/ursim_e-series:5.21` (PolyScope 5.21, same as the real UR5e), External Control URCap 1.0.6 |
-| Plan server | `planner` from `MarkHeeling/planner` (versions in its README) |
+| Plan server | the `planner` repository (versions in its README) |
 | Browser extension | Node.js 22 for the tests, runs in any Chromium browser |
 
 ## Repository layout
@@ -216,7 +216,7 @@ After every start `ursim-ready.sh` confirms the safety configuration, switches P
 
 ## Paradaim plan server (optional)
 
-The plan server of the [Paradaim planner](https://github.com/MarkHeeling/planner) (`scripts/planserver.py`) as a systemd service. A laptop next to the robot sends a world, a start configuration and a goal over HTTP and gets a joint trajectory back. The laptop validates it (start, limits, collision, world hash) and executes it. The server never moves anything itself, and it answers one plan at a time.
+The plan server of the Paradaim planner (`scripts/planserver.py` in the `planner` repository) as a systemd service. A laptop next to the robot sends a world, a start configuration and a goal over HTTP and gets a joint trajectory back. The laptop validates it (start, limits, collision, world hash) and executes it. The server never moves anything itself, and it answers one plan at a time.
 
 **Catalog item order:** `wireguard → (universal-robots-ursim →) paradaim-planserver`.
 
