@@ -2,6 +2,11 @@
 
 Changes to the SURF components. Images are pinned by digest.
 
+## 2026-12-17 — The gpu mode of the plan server is on main
+- The branch `planserver-gpu-mode` is merged into `main`, with the volume choice of `main` (`planserver_data_root: auto`). The component *Paradaim plan server* can use the tag `main` again
+- The bind address check reads `ansible_facts`, so it also works on Ansible versions that no longer inject facts as variables
+- Tested with ansible-core 2.22 in a container without GPU: syntax check, the volume choice and the bind address check. Not run on a workspace
+
 ## 2026-12-17 — Components install without a storage volume
 - `isaac_data_root`, `ursim_data_root` and `planserver_data_root` on `auto` with no volume under `/data`: the data go to `/data/isaac-data` on the boot disk, with a warning, instead of stopping. A given name that does not exist is also used on the boot disk when no volume is mounted
 - With volumes mounted, a name that fits none of them still stops with the list
@@ -18,6 +23,12 @@ Changes to the SURF components. Images are pinned by digest.
 - `nvidia-isaac-sim-lab-arena`: new parameter `isaac_keep_workspace_on_failure` (default `true`)
 - The result of a `no_log` task (NGC login) is never printed, and the NGC key is masked anywhere in the report
 - Tested in a container (ansible-core 2.18, no GPU): a real failure at the driver step and a failing `no_log` task both give the report …
+
+## 2026-11-17 — Plan server: gpu mode with cuRobo, and planserver_mode auto
+- `paradaim-planserver`: `planserver_mode=gpu` builds a cuRobo environment in `/opt/planserver/curobo` (cuRobo `78fd485f`) or uses an existing one (`planserver_curobo_python`), and starts the server with it. A warm-up after every start asks cuRobo for one plan
+- New default `planserver_mode=auto`: `gpu` when the workspace has an NVIDIA GPU, otherwise `cpu`
+- A failure is kept on the workspace and shown at SSH login instead of failing the workspace
+- and 2 smaller changes
 
 ## 2026-11-12 — Plan server moves to port 8780
 - `planserver_port` defaults to `8780` (was `8770`)
