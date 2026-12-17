@@ -119,9 +119,10 @@
 
     - name: Warn when the data directory is not a separate volume
       ansible.builtin.debug:
-        msg: >-
-          WARNING: {{ ursim_volume_dir }} is not on a separate volume, so URSim programs and settings land on the boot
-          disk and are lost with the workspace. Attach the storage volume.
+        msg:
+          - "WARNING: {{ ursim_volume_dir }} is not on a separate volume, so URSim programs and settings land on the boot disk and are lost with the workspace. Attach the storage volume."
+          - "Later: pause the workspace, attach a storage volume and resume. SURF mounts it at /data/<volume>. Then move the data over and link the old path to it:"
+          - "sudo systemctl stop isaac ursim planserver; sudo cp -a {{ ursim_volume_dir }}/. /data/<volume>/ && sudo mv {{ ursim_volume_dir }} {{ ursim_volume_dir }}.boot && sudo ln -s /data/<volume> {{ ursim_volume_dir }}"
       when: ursim_volume_dir not in ursim_data_volumes
             and (ursim_data_wanted_mount.stdout | default('/') | trim) in ['', '/']
 

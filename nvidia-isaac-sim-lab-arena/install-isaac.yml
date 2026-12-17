@@ -398,9 +398,10 @@
 
         - name: Warn when the data directory is not a separate volume
           ansible.builtin.debug:
-            msg: >-
-              WARNING: {{ isaac_data_dir }} is not on a separate volume, so the data land on the boot
-              disk and are lost with the workspace. Attach the storage volume.
+            msg:
+              - "WARNING: {{ isaac_data_dir }} is not on a separate volume, so the data land on the boot disk and are lost with the workspace. Attach the storage volume."
+              - "Later: pause the workspace, attach a storage volume and resume. SURF mounts it at /data/<volume>. Then move the data over and link the old path to it:"
+              - "sudo systemctl stop isaac ursim planserver; sudo cp -a {{ isaac_data_dir }}/. /data/<volume>/ && sudo mv {{ isaac_data_dir }} {{ isaac_data_dir }}.boot && sudo ln -s /data/<volume> {{ isaac_data_dir }}"
           when: isaac_data_dir not in isaac_data_volumes
                 and (isaac_data_wanted_mount.stdout | default('/') | trim) in ['', '/']
 

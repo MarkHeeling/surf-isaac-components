@@ -144,10 +144,10 @@
 
     - name: Warn when the data directory is not a separate volume
       ansible.builtin.debug:
-        msg: >-
-          WARNING: {{ ps_volume_dir }} is not on a separate volume. Relative block and
-          checkpoint paths are read from the boot disk. Without blocks the server serves the
-          fixture from the repository.
+        msg:
+          - "WARNING: {{ ps_volume_dir }} is not on a separate volume. Relative block and checkpoint paths are read from the boot disk. Without blocks the server serves the fixture from the repository."
+          - "Later: pause the workspace, attach a storage volume and resume. SURF mounts it at /data/<volume>. Then move the data over and link the old path to it:"
+          - "sudo systemctl stop isaac ursim planserver; sudo cp -a {{ ps_volume_dir }}/. /data/<volume>/ && sudo mv {{ ps_volume_dir }} {{ ps_volume_dir }}.boot && sudo ln -s /data/<volume> {{ ps_volume_dir }}"
       when: ps_volume_dir not in ps_data_volumes
             and (ps_data_wanted_mount.stdout | default('/') | trim) in ['', '/']
 

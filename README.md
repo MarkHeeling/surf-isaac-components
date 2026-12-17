@@ -144,6 +144,18 @@ Runs on SURF's `A10` and `RTX 6000` (RTX PRO 6000 Blackwell) flavours with the R
 
 **First boot:** SURF's CUDA component installs a newer driver, which this component replaces by R580. The playbook then tries to load R580 right away. If a kernel module stays busy, the old one keeps running and `nvidia-smi` reports a "Driver/library version mismatch" (also in the failure report). That is expected and does not break the install: run `sudo systemctl reboot -i` once.
 
+### Without a storage volume
+The components also install without a volume: the data then go to `/data/isaac-data` on the boot disk, and the log shows a warning. To move them to a volume later, pause the workspace, attach the volume and resume. SURF mounts it at `/data/<volume>`. Then:
+
+```bash
+sudo systemctl stop isaac ursim planserver
+sudo cp -a /data/isaac-data/. /data/<volume>/
+sudo mv /data/isaac-data /data/isaac-data.boot
+sudo ln -s /data/<volume> /data/isaac-data
+```
+
+The services keep their paths through the link. Delete `/data/isaac-data.boot` once everything works.
+
 ### Storage layout (lab)
 Following the [Isaac Lab Docker volumes](https://isaac-sim.github.io/IsaacLab/main/source/deployment/docker.html#understanding-the-mounted-volumes), storage is split by what is worth keeping. The container runs as a non-root uid (`isaac_uid`) that owns these dirs, because the image runs as root but SURF's external volume squashes root.
 
