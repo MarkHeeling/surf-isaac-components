@@ -1,3 +1,5 @@
+// Popup of the extension: one block per workspace with its status and the buttons that work right now.
+
 import { isAvailable, isTransitioning, statusText } from './surf.js'
 
 const content = document.getElementById('content')
@@ -6,6 +8,7 @@ let confirming = null
 const notices = {}
 let last = null
 
+// Creates a DOM element with attributes and children.
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag)
   for (const [key, value] of Object.entries(attrs)) {
@@ -46,6 +49,7 @@ function status(ws, state) {
 
 const VERBS = { resume: ['gestart', 'starten'], pause: ['gestopt', 'stoppen'] }
 
+// The last start or stop of a workspace in words, with SURF's error text.
 function lastAction(ws) {
   const action = ws.lastAction
   if (!action) return '-'
@@ -74,6 +78,7 @@ function statusBlock({ kop, regel, kleur }, ...extra) {
   return el('div', { class: `status ${kleur}` }, el('strong', {}, kop), regel && el('span', {}, regel), ...extra)
 }
 
+// The buttons that work in this state: start, notify when free, stop or refresh.
 function buttons(ws, state, waiting) {
   const row = []
   const watched = state.watch?.includes(ws.id)
@@ -96,6 +101,7 @@ function buttons(ws, state, waiting) {
   return row
 }
 
+// The block of one workspace: status, flavour, IP, last action and buttons.
 function workspaceView(ws, state, waiting) {
   const failed = ws.lastAction?.status === 'failed' ? ws.lastAction.message : undefined
   const note = notices[ws.id]
@@ -116,6 +122,7 @@ function workspaceView(ws, state, waiting) {
   )
 }
 
+// Draws the popup from the state of the worker.
 function render(state) {
   last = state
   content.replaceChildren()

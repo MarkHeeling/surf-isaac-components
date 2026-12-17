@@ -49,6 +49,7 @@ def _get(url, headers):
 
 
 def list_tags(repo, api_key):
+    """All tags of an NGC image, with an anonymous or API-key token for the registry."""
     scope = urllib.parse.quote(f"repository:{repo}:pull")
     auth = {}
     if api_key:

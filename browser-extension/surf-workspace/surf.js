@@ -97,6 +97,7 @@ function lastAction(raw) {
   }
 }
 
+// Reads one workspace from the SURF API into the fields the extension uses.
 export function parseWorkspace(value) {
   const raw = asObject(value)
   const id = asString(raw?.id)

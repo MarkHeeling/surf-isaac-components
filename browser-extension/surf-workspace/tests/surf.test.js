@@ -1,3 +1,5 @@
+// Tests of the pure functions in surf.js: parsing, badge, summaries and change messages.
+
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
