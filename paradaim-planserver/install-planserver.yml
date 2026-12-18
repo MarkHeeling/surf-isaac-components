@@ -389,7 +389,7 @@
           changed_when: "'Installed' in ps_sync.stderr or 'Uninstalled' in ps_sync.stderr"
 
         # ------------------------------------------------------------ 3b. cuRobo (gpu mode)
-        # cuRobo has its own Python environment, never mixed with the planner's (CLAUDE.md of
+        # cuRobo has its own Python environment, never mixed with the planner's (SKILLS.md of
         # the planner): only planner/data/curobo.py imports it, in a worker process that the
         # server starts with planserver_curobo_python_flag. Without CUROBO_USE_PYBIND cuRobo
         # compiles its kernels at run time (cuda-core), so no nvcc is needed here.
